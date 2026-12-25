@@ -60,10 +60,16 @@ jobs:
           $cmakeDir = Join-Path $env:RUNNER_TEMP 'maccy-cmake'
           python -m pip install --only-binary=:all: --target "$cmakeDir" cmake==4.2.3
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Join-Path $cmakeDir 'cmake/data/bin' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-
-      - name: Show CMake version
-        run: cmake --version
+          # vcpkg selects CMake from the runner's Program Files directory.
+          $runnerCmakeDir = Join-Path $env:ProgramFiles 'CMake'
+          Copy-Item -Path (Join-Path $cmakeDir 'cmake/data/*') -Destination $runnerCmakeDir -Recurse -Force
+          $runnerCmakeBin = Join-Path $runnerCmakeDir 'bin'
+          $version = & (Join-Path $runnerCmakeBin 'cmake.exe') --version
+          $version
+          if ($LASTEXITCODE -ne 0 -or $version[0] -ne 'cmake version 4.2.3') {
+            throw 'Expected CMake 4.2.3 in Program Files.'
+          }
+          $runnerCmakeBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
       - name: Configure Release
         run: >-
