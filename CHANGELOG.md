@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.4.3](https://github.com/halifox/maccy_for_windows/compare/v1.4.2...v1.4.3) (2026-12-25)
+
+
+### Performance Improvements
+
+* update history incrementally and load thumbnails on demand ([a63f176](https://github.com/halifox/maccy_for_windows/commit/a63f17624068ec70d0c8ba7181d403472e08374e))
+
 ## [1.4.2](https://github.com/halifox/maccy_for_windows/compare/v1.4.1...v1.4.2) (2026-11-04)
 
 
