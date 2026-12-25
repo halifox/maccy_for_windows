@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.4.4](https://github.com/halifox/maccy_for_windows/compare/v1.4.3...v1.4.4) (2026-12-25)
+
+
+### Bug Fixes
+
+* include a verified SHA-256 checksum with Windows installers ([7cfa7b5](https://github.com/halifox/maccy_for_windows/commit/7cfa7b547416b5b7deaba96ac33ae5933771a297))
+* reduce history memory usage and publish installer checksums ([398cd75](https://github.com/halifox/maccy_for_windows/commit/398cd755516e897e7b0cba43def36a0895f7a7c7))
+
+
+### Performance Improvements
+
+* reduce resident history memory and avoid sorting image blobs ([59c102b](https://github.com/halifox/maccy_for_windows/commit/59c102bbb3bdbcde00d548194941ea57016ee884))
+
 ## [1.4.3](https://github.com/halifox/maccy_for_windows/compare/v1.4.2...v1.4.3) (2026-12-25)
 
 
