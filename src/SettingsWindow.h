@@ -310,6 +310,8 @@ public:
         MESSAGE_HANDLER(WM_INITDIALOG, OnInitDialog)
         MESSAGE_HANDLER(WM_COMMAND, OnOwnerMessage)
         MESSAGE_HANDLER(WM_NOTIFY, OnOwnerMessage)
+        MESSAGE_HANDLER(WM_VSCROLL, OnOwnerMessage)
+        MESSAGE_HANDLER(WM_MOUSEWHEEL, OnOwnerMessage)
         MESSAGE_HANDLER(WM_CTLCOLOREDIT, OnEditColor)
         MESSAGE_HANDLER(WM_CTLCOLORSTATIC, OnEditColor)
         MESSAGE_HANDLER(WM_LBUTTONDOWN, OnBlankClick)
@@ -364,7 +366,7 @@ private:
     CMessageMap *m_ownerMessageMap = nullptr;
 };
 
-class SettingsWindow : public CDialogImpl<SettingsWindow> {
+class SettingsWindow : public CDialogImpl<SettingsWindow>, public CMessageFilter {
 public:
     enum { IDD = IDD_SETTINGS };
 
@@ -375,6 +377,7 @@ public:
                    SettingsChangedCallback on_changed,
                    UpdateCheckCallback on_update_check);
 
+    BOOL PreTranslateMessage(MSG *message) override;
     bool CreateOrShow();
     void DestroyForOwner();
     void SetSettingsSnapshot(const AppSettings &settings);
@@ -383,12 +386,19 @@ public:
     bool IsOpen() const noexcept { return m_hWnd != nullptr && IsWindowVisible(); }
     HWND Window() const noexcept { return m_hWnd; }
 
+    static constexpr UINT kDpiLayoutMessage = WM_APP + 13;
+
     BEGIN_MSG_MAP(SettingsWindow)
         MESSAGE_HANDLER(WM_INITDIALOG, OnInitDialog)
+        MESSAGE_HANDLER(WM_GETMINMAXINFO, OnGetMinMaxInfo)
         MESSAGE_HANDLER(WM_DPICHANGED, OnDpiChanged)
+        MESSAGE_HANDLER(kDpiLayoutMessage, OnDpiLayout)
         MESSAGE_HANDLER(WM_SIZE, OnSize)
+        MESSAGE_HANDLER(WM_VSCROLL, OnVScroll)
+        MESSAGE_HANDLER(WM_MOUSEWHEEL, OnMouseWheel)
         MESSAGE_HANDLER(WM_CLOSE, OnClose)
         MESSAGE_HANDLER(WM_DESTROY, OnDestroy)
+        MESSAGE_HANDLER(WM_SETTINGCHANGE, OnSettingChange)
 
         COMMAND_HANDLER(IDC_G_CHECK_NOW, BN_CLICKED, OnCheckUpdatesCommand)
         COMMAND_HANDLER(IDC_G_NOTIFICATIONS, BN_CLICKED, OnNotificationsCommand)
@@ -455,6 +465,9 @@ private:
     void SetPage(int page);
     void SetIgnorePage(int page);
     void LayoutPages();
+    void FitToWorkArea();
+    int LayoutPageContent(int page, int width, int height, int offset, bool apply);
+    void ScrollCurrentPage(CWindow page, const SCROLLINFO &info, int position);
 
     void LoadControlsFromSettings();
     void LoadGeneralControls();
@@ -473,8 +486,12 @@ private:
     void ResetPopupPosition();
 
     LRESULT OnInitDialog(UINT, WPARAM, LPARAM, BOOL &handled);
+    LRESULT OnGetMinMaxInfo(UINT, WPARAM, LPARAM, BOOL &handled);
     LRESULT OnDpiChanged(UINT, WPARAM, LPARAM, BOOL &handled);
+    LRESULT OnDpiLayout(UINT, WPARAM, LPARAM, BOOL &handled);
     LRESULT OnSize(UINT, WPARAM, LPARAM, BOOL &handled);
+    LRESULT OnVScroll(UINT, WPARAM, LPARAM, BOOL &handled);
+    LRESULT OnMouseWheel(UINT, WPARAM, LPARAM, BOOL &handled);
     LRESULT OnClose(UINT, WPARAM, LPARAM, BOOL &handled);
     LRESULT OnCheckUpdatesCommand(WORD, WORD, HWND, BOOL &handled);
     LRESULT OnNotificationsCommand(WORD, WORD, HWND, BOOL &handled);
@@ -488,6 +505,7 @@ private:
     LRESULT OnPinsListDoubleClick(int, LPNMHDR, BOOL &handled);
     LRESULT OnPinsListKeyDown(int, LPNMHDR, BOOL &handled);
     LRESULT OnDestroy(UINT, WPARAM, LPARAM, BOOL &handled);
+    LRESULT OnSettingChange(UINT, WPARAM, LPARAM, BOOL &handled);
 
     StorageWorker &m_storage;
     CWindow m_owner;
@@ -508,6 +526,7 @@ private:
         std::make_unique<SettingsResourcePage<IDD_IGNORE_REGEXPS>>()
     };
     int m_currentPage = 0;
+    int m_wheelDelta = 0;
     bool m_loading = false;
     bool m_destroying = false;
     bool m_updateCheckBusy = false;

@@ -362,16 +362,11 @@ constexpr int kPageAppearance = 2;
 constexpr int kPagePins = 3;
 constexpr int kPageIgnore = 4;
 constexpr int kPageAdvanced = 5;
+constexpr int kMinSettingsWidth = 340;
+constexpr int kMinSettingsHeight = 280;
 
 UINT WindowDpi(CWindow window) {
-    if (window.m_hWnd != nullptr) {
-        CClientDC dc(window);
-        const int dpi = dc.GetDeviceCaps(LOGPIXELSX);
-        if (dpi > 0) {
-            return static_cast<UINT>(dpi);
-        }
-    }
-    return USER_DEFAULT_SCREEN_DPI;
+    return window.m_hWnd != nullptr ? ::GetDpiForWindow(window) : USER_DEFAULT_SCREEN_DPI;
 }
 
 void UpdateBehaviorHint(CStatic window, bool paste_default, bool plain_default) {
@@ -593,6 +588,38 @@ void SettingsWindow::SetUpdateCheckBusy(bool busy) {
     }
 }
 
+extern CAppModule _Module;
+
+BOOL SettingsWindow::PreTranslateMessage(MSG *message) {
+    if (message->message != WM_KEYDOWN || message->wParam != VK_TAB || !IsChild(message->hwnd) ||
+        ::GetKeyState(VK_CONTROL) < 0 || ::GetKeyState(VK_MENU) < 0) {
+        return FALSE;
+    }
+    CWindow page = m_pages[m_currentPage]->Window();
+    const bool reverse = ::GetKeyState(VK_SHIFT) < 0;
+    HWND next = ::GetNextDlgTabItem(page, page.IsChild(message->hwnd) ? message->hwnd : nullptr, reverse);
+    if (page.IsChild(message->hwnd) && next == ::GetNextDlgTabItem(page, nullptr, reverse)) {
+        next = m_tabs.m_hWnd;
+    }
+    if (!next)
+        return FALSE;
+    ::SetFocus(next);
+    if (next == m_tabs.m_hWnd)
+        return TRUE;
+    RECT bounds{}, client{};
+    ::GetWindowRect(next, &bounds);
+    ::MapWindowPoints(nullptr, page, reinterpret_cast<POINT *>(&bounds), 2);
+    page.GetClientRect(&client);
+    const int delta = bounds.top < 0 ? bounds.top : std::max(0L, bounds.bottom - client.bottom);
+    if (delta) {
+        SCROLLINFO info{sizeof(info), SIF_RANGE | SIF_PAGE | SIF_POS};
+        if (page.GetScrollInfo(SB_VERT, &info)) {
+            ScrollCurrentPage(page, info, info.nPos + delta);
+        }
+    }
+    return TRUE;
+}
+
 bool SettingsWindow::CreateOrShow() {
     if (m_hWnd != nullptr && IsWindow()) {
         LoadControlsFromSettings();
@@ -630,12 +657,40 @@ bool SettingsWindow::CreateOrShow() {
     GetWindowRect(&window_rect);
     const int window_width = window_rect.right - window_rect.left;
     const int window_height = window_rect.bottom - window_rect.top;
-    const int x = work_area.left + ((work_area.right - work_area.left) - window_width) / 2;
-    const int y = work_area.top + ((work_area.bottom - work_area.top) - window_height) / 2;
-    SetWindowPos(HWND_NOTOPMOST, x, y, 0, 0, SWP_SHOWWINDOW | SWP_NOSIZE);
+    const int x = work_area.left + std::max(0L, work_area.right - work_area.left - window_width) / 2;
+    const int y = work_area.top + std::max(0L, work_area.bottom - work_area.top - window_height) / 2;
+    SetWindowPos(HWND_NOTOPMOST, x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+    FitToWorkArea();
+    ShowWindow(SW_SHOWNORMAL);
     ::SetForegroundWindow(window);
     return true;
 }
+
+void SettingsWindow::FitToWorkArea() {
+    if (!m_ignoreTabs.m_hWnd || IsIconic()) return;
+    MONITORINFO monitor{sizeof(monitor)};
+    if (!::GetMonitorInfoW(::MonitorFromWindow(m_hWnd, MONITOR_DEFAULTTONEAREST), &monitor)) return;
+    const RECT work = monitor.rcWork;
+    const UINT dpi = ::GetDpiForWindow(m_hWnd);
+    RECT frame{};
+    ::AdjustWindowRectExForDpi(&frame, GetStyle(), FALSE, GetExStyle(), dpi);
+    const int width = std::min<int>(work.right - work.left, MulDiv(540, dpi, 96));
+    RECT tab{0, 0, width - (frame.right - frame.left), work.bottom - work.top};
+    TabCtrl_AdjustRect(m_tabs.m_hWnd, FALSE, &tab);
+    int content = 0;
+    for (int i = 0; i < int(m_pages.size()); ++i) {
+        content = std::max(content, LayoutPageContent(i, tab.right - tab.left, 1, 0, false));
+    }
+    const int tabHeight = work.bottom - work.top - (tab.bottom - tab.top);
+    const int height = std::min<int>((work.bottom - work.top) * 9 / 10,
+        std::max<int>(MulDiv(kMinSettingsHeight, dpi, 96),
+                      content + tabHeight + frame.bottom - frame.top));
+    SetWindowPos(nullptr, work.left + (work.right - work.left - width) / 2,
+                 work.top + (work.bottom - work.top - height) / 2, width, height,
+                 SWP_NOZORDER | SWP_NOACTIVATE);
+    LayoutPages();
+}
+
 
 void SettingsWindow::DestroyForOwner() {
     m_destroying = true;
@@ -674,6 +729,11 @@ void SettingsWindow::LocalizeControls() {
     SetLocalizedText(general, IDC_G_NOTIFICATIONS, IDS_G_NOTIFICATIONS);
 
     const CWindow appearance = m_pages[kPageAppearance]->Window();
+    SetLocalizedText(appearance, IDC_A_GROUP_POPUP, IDS_A_GROUP_POPUP);
+    SetLocalizedText(appearance, IDC_A_GROUP_PREVIEW, IDS_A_GROUP_PREVIEW);
+    SetLocalizedText(appearance, IDC_A_GROUP_DISPLAY, IDS_A_GROUP_DISPLAY);
+    SetLocalizedText(appearance, IDC_A_GROUP_TRAY, IDS_A_GROUP_TRAY);
+    SetLocalizedText(appearance, IDC_A_GROUP_SEARCH, IDS_A_GROUP_SEARCH);
     SetLocalizedText(appearance, IDC_A_POPUP_POSITION_LABEL, IDS_A_POPUP_POSITION);
     SetLocalizedText(appearance, IDC_A_SCREEN_LABEL, IDS_A_SCREEN);
     SetLocalizedText(appearance, IDC_A_RESET_POSITION, IDS_A_RESET_POSITION);
@@ -775,41 +835,285 @@ bool SettingsWindow::CreatePageWindows() {
 }
 
 void SettingsWindow::LayoutPages() {
-    if (m_tabs.m_hWnd == nullptr) {
+    if (!m_tabs.m_hWnd || !m_ignoreTabs.m_hWnd || IsIconic()) {
         return;
     }
-
-    RECT tab_rect{};
-    m_tabs.GetClientRect(&tab_rect);
-    TabCtrl_AdjustRect(m_tabs.m_hWnd, FALSE, &tab_rect);
-    const int width = static_cast<int>(std::max<LONG>(1, tab_rect.right - tab_rect.left));
-    const int height = static_cast<int>(std::max<LONG>(1, tab_rect.bottom - tab_rect.top));
-
-    for (const auto &page : m_pages) {
-        if (page != nullptr && page->Handle() != nullptr) {
-            ::SetWindowPos(page->Handle(), nullptr, tab_rect.left, tab_rect.top,
-                           width, height,
-                           SWP_NOZORDER | SWP_NOACTIVATE);
+    RECT rect{};
+    GetClientRect(&rect);
+    m_tabs.SetWindowPos(nullptr, 0, 0, rect.right, rect.bottom, SWP_NOZORDER | SWP_NOACTIVATE);
+    TabCtrl_AdjustRect(m_tabs.m_hWnd, FALSE, &rect);
+    const int w = std::max(1L, rect.right - rect.left), h = std::max(1L, rect.bottom - rect.top);
+    for (int i = 0; i < static_cast<int>(m_pages.size()); ++i) {
+        CWindow page = m_pages[i]->Window();
+        page.SetWindowPos(nullptr, rect.left, rect.top, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+        int width = w;
+        int total = LayoutPageContent(i, w, h, 0, false);
+        if (total > h) {
+            width = std::max(1, w - ::GetSystemMetricsForDpi(SM_CXVSCROLL, ::GetDpiForWindow(m_hWnd)));
+            total = LayoutPageContent(i, width, h, 0, false);
         }
+        const int offset = std::clamp(page.GetScrollPos(SB_VERT), 0, std::max(0, total - h));
+        SCROLLINFO info{sizeof(info),
+                        SIF_PAGE | SIF_POS | SIF_RANGE,
+                        0,
+                        std::max(0, total - 1),
+                        static_cast<UINT>(h),
+                        offset,
+                        0};
+        page.SetScrollInfo(SB_VERT, &info, TRUE);
+        LayoutPageContent(i, width, h, offset, true);
     }
+}
 
-    // The ignore page contains a second tab control. Its resource pages must
-    // follow that tab control's client area as well; otherwise a DPI change
-    // leaves the old logical-size child windows clipped.
-    if (m_ignoreTabs.m_hWnd != nullptr) {
-        RECT ignore_rect{};
-        m_ignoreTabs.GetClientRect(&ignore_rect);
-        TabCtrl_AdjustRect(m_ignoreTabs.m_hWnd, FALSE, &ignore_rect);
-        const int ignore_width = static_cast<int>(std::max<LONG>(1, ignore_rect.right - ignore_rect.left));
-        const int ignore_height = static_cast<int>(std::max<LONG>(1, ignore_rect.bottom - ignore_rect.top));
-        for (const auto &page : m_ignorePages) {
-            if (page != nullptr && page->Handle() != nullptr) {
-                ::SetWindowPos(page->Handle(), nullptr, ignore_rect.left, ignore_rect.top,
-                               ignore_width, ignore_height,
-                               SWP_NOZORDER | SWP_NOACTIVATE);
+int SettingsWindow::LayoutPageContent(int page, int width, int height, int offset, bool apply) {
+    CWindow host = m_pages[page]->Window();
+    const int dpi = ::GetDpiForWindow(host);
+    auto dip = [dpi](int value) { return MulDiv(value, dpi, 96); };
+    CClientDC dc(host);
+    const auto previous = dc.SelectFont(host.GetFont());
+    TEXTMETRIC tm{};
+    dc.GetTextMetrics(&tm);
+    const int row = std::max(dip(22), int(tm.tmHeight) + dip(6));
+    const int margin = dip(16), gap = dip(page == kPageAppearance ? 4 : 6), pad = dip(12);
+    const int usable = std::max(1, width - 2 * margin);
+    auto measure = [&](CWindow control, int wrap = 0) -> int {
+        const auto text = ReadWindowText(control);
+        RECT rect{0, 0, wrap, 0};
+        ::DrawTextW(dc, text.c_str(), -1, &rect,
+                    DT_CALCRECT | DT_NOPREFIX | (wrap ? DT_WORDBREAK : DT_SINGLELINE));
+        return wrap ? rect.bottom : rect.right;
+    };
+    auto move = [&](CWindow control, int x, int y, int w, int h) {
+        if (apply && control.m_hWnd) {
+            control.SetWindowPos(nullptr, x, y, std::max(1, w), std::max(1, h),
+                                 SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS);
+        }
+    };
+    auto get = [&](int id) { return host.GetDlgItem(id); };
+    int y = pad - offset, x = margin;
+    bool stacked = false;
+    auto labels = [&](std::initializer_list<int> ids) {
+        int longest = 0;
+        for (int id : ids) {
+            longest = std::max(longest, measure(get(id)));
+        }
+        const int labelColumn = longest + dip(10);
+        stacked = usable < dip(360) || usable < labelColumn + dip(160);
+        x = margin + (stacked ? 0 : labelColumn);
+    };
+    auto field = [&] { return std::max(1, width - margin - x); };
+    auto label = [&](int id, int h) {
+        if (!id) {
+            return;
+        }
+        CWindow control = get(id);
+        if (apply && control.m_hWnd) {
+            control.ModifyStyle(SS_TYPEMASK | SS_CENTERIMAGE,
+                                stacked ? SS_LEFT : SS_RIGHT | SS_CENTERIMAGE);
+        }
+        if (stacked) {
+            const int labelHeight = measure(control, usable) + dip(2);
+            move(control, margin, y, usable, labelHeight);
+            y += labelHeight + dip(3);
+        } else {
+            move(control, margin, y, x - margin - dip(8), h);
+        }
+    };
+    auto check = [&](int id, int title = 0) {
+        const int h = std::max(dip(18), measure(get(id), std::max(1, field() - dip(24))) + dip(3));
+        label(title, h);
+        move(get(id), x, y, field(), h);
+        y += h + dip(4);
+    };
+    auto hint = [&](int id) {
+        const int h = measure(get(id), field()) + dip(2);
+        move(get(id), x, y, field(), h);
+        y += h + gap;
+    };
+    auto button = [&](int id) {
+        move(get(id), x, y, std::min(field(), measure(get(id)) + dip(24)), row);
+        y += row + gap;
+    };
+    auto input = [&](int title, int id, int size = 140, int unit = 0) {
+        label(title, row);
+        const int unitWidth = unit ? measure(get(unit)) + dip(2) : 0;
+        const int unitSpace = unit ? unitWidth + gap : 0;
+        const int inputWidth = std::clamp(field() - unitSpace, 1, dip(size));
+        move(get(id), x, y, inputWidth, row);
+        if (unit) {
+            move(get(unit), x + inputWidth + gap, y, unitWidth, row);
+        }
+        y += row + gap;
+    };
+    auto combo = [&](int title, int id) {
+        CComboBox box(get(id).m_hWnd);
+        int w = dip(150);
+        for (int i = 0; i < box.GetCount(); ++i) {
+            std::wstring text(box.GetLBTextLen(i) + 1, L'\0');
+            const int length = box.GetLBText(i, text.data());
+            SIZE size{};
+            ::GetTextExtentPoint32W(dc, text.data(), length, &size);
+            w = std::max(w, int(size.cx) + dip(36));
+        }
+        label(title, row);
+        const int indent = title ? 0 : dip(20);
+        w = std::min(w, field() - indent);
+        move(box, x + indent, y, w, row * 8);
+        y += row + gap;
+        return w;
+    };
+    auto rule = [&](int id) {
+        y += dip(3);
+        move(get(id), margin, y, usable, 2);
+        y += dip(9) + 2;
+    };
+    switch (page) {
+    case kPageGeneral:
+        labels({IDC_G_OPEN_LABEL, IDC_G_PIN_LABEL, IDC_G_DELETE_LABEL, IDC_G_PREVIEW_LABEL,
+                IDC_G_SEARCH_LABEL, IDC_G_BEHAVIOR_LABEL});
+        check(IDC_G_LAUNCH);
+        check(IDC_G_UPDATES);
+        button(IDC_G_CHECK_NOW);
+        rule(IDC_G_HOTKEY_RULE);
+        input(IDC_G_OPEN_LABEL, IDC_G_OPEN_HOTKEY);
+        input(IDC_G_PIN_LABEL, IDC_G_PIN_HOTKEY);
+        input(IDC_G_DELETE_LABEL, IDC_G_DELETE_HOTKEY);
+        input(IDC_G_PREVIEW_LABEL, IDC_G_PREVIEW_HOTKEY);
+        rule(IDC_G_SEARCH_RULE);
+        combo(IDC_G_SEARCH_LABEL, IDC_G_SEARCH_MODE);
+        rule(IDC_G_BEHAVIOR_RULE);
+        check(IDC_G_PASTE_BY_DEFAULT, IDC_G_BEHAVIOR_LABEL);
+        check(IDC_G_REMOVE_FORMATTING);
+        hint(IDC_G_BEHAVIOR_HINT);
+        rule(IDC_G_NOTIFY_RULE);
+        button(IDC_G_NOTIFICATIONS);
+        break;
+    case kPageStorage:
+        labels({IDC_S_SAVE_LABEL, IDC_S_COUNT_LABEL, IDC_S_SORT_LABEL});
+        check(IDC_S_SAVE_FILES, IDC_S_SAVE_LABEL);
+        check(IDC_S_SAVE_IMAGES);
+        check(IDC_S_SAVE_TEXT);
+        hint(IDC_S_DESCRIPTION);
+        rule(IDC_S_COUNT_RULE);
+        input(IDC_S_COUNT_LABEL, IDC_S_HISTORY_SIZE, 100);
+        hint(IDC_S_STORAGE_SIZE);
+        combo(IDC_S_SORT_LABEL, IDC_S_SORT_BY);
+        break;
+    case kPageAppearance: {
+        labels({IDC_A_POPUP_POSITION_LABEL, IDC_A_SCREEN_LABEL, IDC_A_PIN_TO_LABEL, IDC_A_IMAGE_HEIGHT_LABEL,
+                IDC_A_PREVIEW_DELAY_LABEL, IDC_A_HIGHLIGHT_LABEL});
+        auto heading = [&](int title, int line) {
+            const int titleWidth = std::min(usable, measure(get(title)) + dip(2));
+            const int headingHeight = int(tm.tmHeight) + dip(4);
+            move(get(title), margin, y, titleWidth, headingHeight);
+            move(get(line), margin + titleWidth + dip(8), y + headingHeight / 2, usable - titleWidth - dip(8), 2);
+            y += headingHeight + gap;
+        };
+        const int sectionGap = dip(8) - gap;
+        heading(IDC_A_GROUP_POPUP, IDC_A_RULE_POPUP);
+        combo(IDC_A_POPUP_POSITION_LABEL, IDC_A_POPUP_POSITION);
+        const int screenWidth = combo(IDC_A_SCREEN_LABEL, IDC_A_POPUP_SCREEN);
+        const int resetWidth = measure(get(IDC_A_RESET_POSITION)) + dip(24);
+        const int resetX = x + screenWidth + gap;
+        if (resetX + resetWidth <= width - margin) {
+            move(get(IDC_A_RESET_POSITION), resetX, y - row - gap, resetWidth, row);
+        } else {
+            button(IDC_A_RESET_POSITION);
+        }
+        combo(IDC_A_PIN_TO_LABEL, IDC_A_PIN_TO);
+        y += sectionGap;
+        heading(IDC_A_GROUP_PREVIEW, IDC_A_RULE_PREVIEW);
+        input(IDC_A_IMAGE_HEIGHT_LABEL, IDC_A_IMAGE_HEIGHT, 100, IDC_A_IMAGE_UNIT);
+        check(IDC_A_OPEN_PREVIEW);
+        input(IDC_A_PREVIEW_DELAY_LABEL, IDC_A_PREVIEW_DELAY, 100, IDC_A_DELAY_UNIT);
+        y += sectionGap;
+        heading(IDC_A_GROUP_DISPLAY, IDC_A_RULE_DISPLAY);
+        combo(IDC_A_HIGHLIGHT_LABEL, IDC_A_HIGHLIGHT);
+        check(IDC_A_SHOW_SPECIAL);
+        check(IDC_A_SHOW_ICONS);
+        check(IDC_A_SHOW_SWATCH);
+        check(IDC_A_SHOW_FOOTER);
+        y += sectionGap;
+        heading(IDC_A_GROUP_TRAY, IDC_A_RULE_TRAY);
+        check(IDC_A_SHOW_STATUS);
+        combo(0, IDC_A_MENU_ICON);
+        check(IDC_A_SHOW_RECENT);
+        y += sectionGap;
+        heading(IDC_A_GROUP_SEARCH, IDC_A_RULE_SEARCH);
+        check(IDC_A_SHOW_SEARCH);
+        combo(0, IDC_A_SEARCH_VISIBILITY);
+        check(IDC_A_SHOW_TITLE);
+        break;
+    }
+    case kPageAdvanced:
+        check(IDC_X_IGNORE_EVENTS);
+        hint(IDC_X_DESCRIPTION);
+        check(IDC_X_IGNORE_NEXT);
+        rule(IDC_X_CLEAR_RULE);
+        check(IDC_X_CLEAR_ON_QUIT);
+        check(IDC_X_CLEAR_CLIPBOARD);
+        check(IDC_X_RESPECT_WINDOWS_CLIPBOARD_HISTORY);
+        hint(IDC_X_HISTORY_DESCRIPTION);
+        break;
+    case kPagePins: {
+        const int list =
+            std::max(dip(100), height - pad * 2 - gap - measure(get(IDC_P_LIST_HINT), usable) - dip(2));
+        move(get(IDC_P_LIST), margin, y, usable, list);
+        if (apply && m_pList.m_hWnd) {
+            RECT client{};
+            m_pList.GetClientRect(&client);
+            m_pList.SetColumnWidth(0, client.right / 6);
+            m_pList.SetColumnWidth(1, client.right / 3);
+            m_pList.SetColumnWidth(2, client.right - client.right / 6 - client.right / 3);
+        }
+        y += list + gap;
+        hint(IDC_P_LIST_HINT);
+        break;
+    }
+    case kPageIgnore: {
+        int outer = std::max(dip(264), height - 2 * pad);
+        RECT area{0, 0, usable, outer};
+        TabCtrl_AdjustRect(m_ignoreTabs.m_hWnd, FALSE, &area);
+        const int inner = std::max(1, int(area.right - area.left) - 2 * pad);
+        const int add = measure(m_ignorePages[0]->Control(IDC_I_ADD)) + dip(20);
+        const int remove = measure(m_ignorePages[0]->Control(IDC_I_REMOVE)) + dip(20);
+        const int actions = add + remove + 2 * gap;
+        CWindow whitelist = m_ignorePages[0]->Control(IDC_I_WHITELIST);
+        const bool stack = actions + measure(whitelist) + dip(24) > inner;
+        const int extra = stack ? gap + measure(whitelist, std::max(1, inner - dip(24))) + dip(6) : 0;
+        int footer = 0;
+        for (auto &sub : m_ignorePages) {
+            footer = std::max(footer, measure(sub->Control(IDC_I_DESCRIPTION), inner) + dip(2));
+        }
+        const int list =
+            std::max(dip(90), int(area.bottom - area.top) - 2 * pad - footer - row - 2 * gap - extra);
+        const int body = list + 2 * pad + footer + row + 2 * gap + extra;
+        outer += body - int(area.bottom - area.top);
+        move(m_ignoreTabs, margin, y, usable, outer);
+        for (auto &sub : m_ignorePages) {
+            move(sub->Window(), area.left, area.top, inner + 2 * pad, body);
+            move(sub->Control(IDC_I_LIST), pad, pad, inner, list);
+            const int top = pad + list + gap;
+            move(sub->Control(IDC_I_ADD), pad, top, add, row);
+            move(sub->Control(IDC_I_REMOVE), pad + add + gap, top, remove, row);
+            if (sub->Control(IDC_I_WHITELIST).m_hWnd) {
+                if (stack)
+                    move(whitelist, pad, top + row + gap, inner, extra - gap);
+                else
+                    move(whitelist, pad + actions, top, inner - actions, row);
             }
+            move(sub->Control(IDC_I_RESET), pad + inner - dip(80), top, dip(80), row);
+            move(sub->Control(IDC_I_DESCRIPTION), pad, top + row + gap + extra, inner, footer);
         }
+        y += outer + gap;
+        break;
     }
+    }
+    dc.SelectFont(previous);
+    if (apply && host.IsWindowVisible()) {
+        ::RedrawWindow(host, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+    }
+    return y + offset + pad - gap;
 }
 
 void SettingsWindow::BindControls() {
@@ -881,7 +1185,6 @@ void SettingsWindow::BindControls() {
     AddComboItem(sortBy, Localization::Text(IDS_SORT_COPY_COUNT).c_str());
 
     ConfigurePinsList();
-    LayoutPages();
 }
 
 void SettingsWindow::ConfigureIgnoreList() {
@@ -918,6 +1221,7 @@ void SettingsWindow::ConfigurePinsList() {
 }
 
 void SettingsWindow::SetPage(int page) {
+    if (page != m_currentPage) m_wheelDelta = 0;
     m_currentPage = std::clamp(page, 0, AppConstants::SettingsUI::kPageCount - 1);
     if (m_tabs.m_hWnd != nullptr) {
         m_tabs.SetCurSel(m_currentPage);
@@ -996,6 +1300,7 @@ void SettingsWindow::UpdateDependencies() {
     m_aMenuIcon.EnableWindow(IsChecked(m_aShowStatus));
     const auto position = static_cast<PopupPosition>(ComboSelection(m_aPopupPosition));
     m_aResetPosition.EnableWindow(position == PopupPosition::LastPosition);
+    if (!m_loading && m_currentPage == kPageGeneral) LayoutPages();
 }
 
 void SettingsWindow::LoadStorageControls() {
@@ -1029,6 +1334,7 @@ void SettingsWindow::LoadControlsFromSettings() {
     // The whitelist belongs to the applications page.
     m_ignorePages[0]->LoadSettings(m_settings);
     m_ignorePages[0]->ExchangeSettings(DDX_LOAD);
+    LayoutPages();
 
     m_loading = false;
 }
@@ -1322,6 +1628,7 @@ void SettingsWindow::ResetPopupPosition() {
 
 LRESULT SettingsWindow::OnInitDialog(UINT, WPARAM, LPARAM, BOOL &handled) {
     handled = TRUE;
+    ::SetDialogDpiChangeBehavior(m_hWnd, DDC_DISABLE_RESIZE, DDC_DISABLE_RESIZE);
     // Keep preferences as a normal top-level window so it remains visible in
     // the taskbar and Alt+Tab without inheriting the main window's topmost state.
     SetWindowText(Localization::Text(IDS_SETTINGS_TITLE).c_str());
@@ -1350,17 +1657,29 @@ LRESULT SettingsWindow::OnInitDialog(UINT, WPARAM, LPARAM, BOOL &handled) {
         return FALSE;
     }
     LocalizeControls();
-    LayoutPages();
     BindControls();
     LoadControlsFromSettings();
     SetUpdateCheckBusy(m_updateCheckBusy);
+    if (auto *loop = _Module.GetMessageLoop()) loop->AddMessageFilter(this);
     SetPage(kPageGeneral);
     SetIgnorePage(0);
     return TRUE;
 }
 
-LRESULT SettingsWindow::OnDpiChanged(UINT, WPARAM wParam, LPARAM lParam, BOOL &handled) {
+LRESULT SettingsWindow::OnGetMinMaxInfo(UINT, WPARAM, LPARAM lParam, BOOL &handled) {
+    auto &info = *reinterpret_cast<MINMAXINFO *>(lParam);
+    const UINT dpi = WindowDpi(m_hWnd);
+    info.ptMinTrackSize = {MulDiv(kMinSettingsWidth, dpi, 96), MulDiv(kMinSettingsHeight, dpi, 96)};
+    MONITORINFO monitor{sizeof(monitor)};
+    if (::GetMonitorInfoW(::MonitorFromWindow(m_hWnd, MONITOR_DEFAULTTONEAREST), &monitor)) {
+        info.ptMinTrackSize.x = std::min(info.ptMinTrackSize.x, monitor.rcWork.right - monitor.rcWork.left);
+        info.ptMinTrackSize.y = std::min(info.ptMinTrackSize.y, monitor.rcWork.bottom - monitor.rcWork.top);
+    }
     handled = TRUE;
+    return 0;
+}
+
+LRESULT SettingsWindow::OnDpiChanged(UINT, WPARAM, LPARAM lParam, BOOL &handled) {
     const auto *suggested = reinterpret_cast<const RECT *>(lParam);
     if (suggested != nullptr) {
         SetWindowPos(nullptr, suggested->left, suggested->top,
@@ -1369,18 +1688,100 @@ LRESULT SettingsWindow::OnDpiChanged(UINT, WPARAM wParam, LPARAM lParam, BOOL &h
                      SWP_NOZORDER | SWP_NOACTIVATE);
     }
 
-    LayoutPages();
+    // Let the dialog manager update fonts before measuring the new layout.
+    PostMessage(kDpiLayoutMessage);
+    handled = FALSE;
+    return 0;
+}
+
+LRESULT SettingsWindow::OnDpiLayout(UINT, WPARAM, LPARAM, BOOL &handled) {
+    handled = TRUE;
+    if (!m_ignoreTabs.m_hWnd) return 0;
     ConfigureIgnoreList();
     ConfigurePinsList();
     if (m_currentPage == kPageIgnore) {
         m_ignorePageObjects[static_cast<size_t>(m_ignorePage)].Refresh();
     }
+    LayoutPages();
+    return 0;
+}
+
+LRESULT SettingsWindow::OnSettingChange(UINT, WPARAM, LPARAM, BOOL &handled) {
+    LayoutPages();
+    handled = FALSE;
     return 0;
 }
 
 LRESULT SettingsWindow::OnSize(UINT, WPARAM, LPARAM, BOOL &handled) {
     handled = TRUE;
     LayoutPages();
+    return 0;
+}
+
+void SettingsWindow::ScrollCurrentPage(CWindow page, const SCROLLINFO &info, int position) {
+    position = std::clamp(position, info.nMin,
+                          std::max(info.nMin, info.nMax - static_cast<int>(info.nPage) + 1));
+    if (position == info.nPos) return;
+
+    RECT client{};
+    page.GetClientRect(&client);
+    page.SetScrollPos(SB_VERT, position, TRUE);
+    LayoutPageContent(m_currentPage, client.right, client.bottom, position, true);
+}
+
+LRESULT SettingsWindow::OnVScroll(UINT, WPARAM wParam, LPARAM lParam, BOOL &handled) {
+    handled = TRUE;
+    if (lParam != 0) return 0;
+    if (m_currentPage < 0 || m_currentPage >= static_cast<int>(m_pages.size()))
+        return 0;
+    CWindow page = m_pages[static_cast<size_t>(m_currentPage)]->Window();
+    if (page.m_hWnd == nullptr)
+        return 0;
+    SCROLLINFO info{sizeof(info), SIF_ALL};
+    if (!page.GetScrollInfo(SB_VERT, &info)) return 0;
+    int position = static_cast<int>(info.nPos);
+    switch (LOWORD(wParam)) {
+    case SB_TOP:
+        position = info.nMin;
+        break;
+    case SB_BOTTOM:
+        position = info.nMax;
+        break;
+    case SB_LINEUP:
+        position -= MulDiv(24, WindowDpi(m_hWnd), 96);
+        break;
+    case SB_LINEDOWN:
+        position += MulDiv(24, WindowDpi(m_hWnd), 96);
+        break;
+    case SB_PAGEUP:
+        position -= static_cast<int>(info.nPage);
+        break;
+    case SB_PAGEDOWN:
+        position += static_cast<int>(info.nPage);
+        break;
+    case SB_THUMBTRACK:
+    case SB_THUMBPOSITION:
+        position = info.nTrackPos;
+        break;
+    default:
+        return 0;
+    }
+    ScrollCurrentPage(page, info, position);
+    return 0;
+}
+
+LRESULT SettingsWindow::OnMouseWheel(UINT, WPARAM wParam, LPARAM, BOOL &handled) {
+    handled = TRUE;
+    m_wheelDelta += GET_WHEEL_DELTA_WPARAM(wParam);
+    const int steps = m_wheelDelta / WHEEL_DELTA;
+    m_wheelDelta %= WHEEL_DELTA;
+    if (steps != 0) {
+        CWindow page = m_pages[m_currentPage]->Window();
+        SCROLLINFO info{sizeof(info), SIF_RANGE | SIF_PAGE | SIF_POS};
+        if (page.m_hWnd && page.GetScrollInfo(SB_VERT, &info)) {
+            ScrollCurrentPage(page, info, info.nPos - steps * MulDiv(24, WindowDpi(m_hWnd), 96));
+        }
+    }
     return 0;
 }
 
@@ -1528,6 +1929,7 @@ LRESULT SettingsWindow::OnPinsListKeyDown(int, LPNMHDR header, BOOL &handled) {
 }
 
 LRESULT SettingsWindow::OnDestroy(UINT, WPARAM, LPARAM, BOOL &handled) {
+    if (auto *loop = _Module.GetMessageLoop()) loop->RemoveMessageFilter(this);
     handled = TRUE;
     if (m_windowIcon) {
         SetIcon(nullptr, TRUE);
