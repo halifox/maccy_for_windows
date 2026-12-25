@@ -29,15 +29,25 @@ std::runtime_error MakeSqliteError(sqlite3 *db, const char *operation) {
 
 class Statement {
 public:
-    Statement(sqlite3 *db, const char *sql) : m_db(db) {
-        const int result = sqlite3_prepare_v2(m_db, sql, -1, &m_statement, nullptr);
+    Statement(sqlite3 *db, const char *sql, sqlite3_stmt **cache = nullptr) : m_cached(cache != nullptr) {
+        if (cache != nullptr && *cache != nullptr) {
+            m_statement = *cache;
+            return;
+        }
+        const int result = sqlite3_prepare_v2(db, sql, -1, &m_statement, nullptr);
         if (result != SQLITE_OK) {
-            throw MakeSqliteError(m_db, "Unable to prepare SQLite statement");
+            throw MakeSqliteError(db, "Unable to prepare SQLite statement");
+        }
+        if (cache != nullptr) {
+            *cache = m_statement;
         }
     }
 
     ~Statement() {
-        if (m_statement != nullptr) {
+        if (m_cached) {
+            sqlite3_reset(m_statement);
+            sqlite3_clear_bindings(m_statement);
+        } else {
             sqlite3_finalize(m_statement);
         }
     }
@@ -48,7 +58,7 @@ public:
     sqlite3_stmt *get() const noexcept { return m_statement; }
 
 private:
-    sqlite3 *m_db = nullptr;
+    bool m_cached;
     sqlite3_stmt *m_statement = nullptr;
 };
 
@@ -85,20 +95,12 @@ sqlite3_int64 CurrentUnixMilliseconds() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(now).count();
 }
 
-bool ContainsExact(std::wstring_view haystack, std::wstring_view needle) {
-    if (needle.empty()) {
-        return true;
-    }
-    return ClipboardRules::Lower(haystack).find(ClipboardRules::Lower(needle)) != std::wstring::npos;
-}
-
-std::optional<double> FuzzyScore(std::wstring_view text, std::wstring_view pattern) {
-    if (pattern.empty()) {
-        return 0.0;
+std::optional<double> FuzzyScore(std::wstring_view text, std::wstring_view lower_pattern) {
+    if (text.size() < lower_pattern.size()) {
+        return std::nullopt;
     }
 
     const std::wstring lower_text = ClipboardRules::Lower(text);
-    const std::wstring lower_pattern = ClipboardRules::Lower(pattern);
     size_t text_index = 0;
     size_t last_match = 0;
     size_t gaps = 0;
@@ -281,6 +283,8 @@ Database::Database(const std::filesystem::path &path)
 }
 
 Database::~Database() {
+    sqlite3_finalize(m_getItemStatement);
+    sqlite3_finalize(m_imagePreviewStatement);
     if (m_db != nullptr) {
         sqlite3_close(m_db);
     }
@@ -884,31 +888,38 @@ std::vector<ClipboardItem> Database::SearchHistory(
         all.push_back(ReadItemMetadata(statement.get()));
     }
 
-    bool fuzzyResults = false;
-    std::optional<std::wregex> regex;
-    if (!query.empty() && (search_mode == 2 || search_mode == 3)) {
-        try {
-            regex.emplace(std::wstring(query));
-        } catch (const std::regex_error&) {
-            regex.reset();
-        }
-    }
-    std::unordered_set<sqlite3_int64> indexed_ids;
-    if (!query.empty() && query.size() >= 3 && (search_mode == 0 || search_mode == 3)) {
-        for (const sqlite3_int64 id : SearchIndexIds(query, is_cancelled)) {
-            if (cancelled()) {
-                return {};
+    const auto sortAndLoad = [&](std::vector<ClipboardItem> &items, bool fuzzyResults) {
+        std::stable_sort(items.begin(), items.end(), [sort_by, pins_at_bottom, fuzzyResults](const auto &lhs, const auto &rhs) {
+            if (lhs.pinned != rhs.pinned) {
+                return pins_at_bottom ? !lhs.pinned && rhs.pinned : lhs.pinned && !rhs.pinned;
             }
-            indexed_ids.insert(id);
+            if (fuzzyResults) return false; // stable_sort preserves relevance within each section.
+            if (sort_by == 1 && lhs.first_copied_at != rhs.first_copied_at) {
+                return lhs.first_copied_at > rhs.first_copied_at;
+            }
+            if (sort_by == 2 && lhs.copy_count != rhs.copy_count) {
+                return lhs.copy_count > rhs.copy_count;
+            }
+            if (lhs.copied_at != rhs.copied_at) {
+                return lhs.copied_at > rhs.copied_at;
+            }
+            return lhs.id > rhs.id;
+        });
+        for (auto &item : items) {
+            if (cancelled()) return false;
+            LoadPayload(item, PayloadMode::Metadata);
         }
+        return true;
+    };
+    if (query.empty()) {
+        if (cancelled() || !sortAndLoad(all, false)) {
+            return {};
+        }
+        return all;
     }
 
-    const auto matchesRegex = [&regex](std::wstring_view text) {
-        if (!regex) {
-            return false;
-        }
-        return ClipboardRules::RegexSearchBounded(*regex, text);
-    };
+    const std::wstring lower_query = search_mode == 2 ? std::wstring{} : ClipboardRules::Lower(query);
+    bool fuzzyResults = false;
 
     const auto itemIndexForId = [&all](sqlite3_int64 id) -> std::optional<size_t> {
         const auto found = std::lower_bound(
@@ -925,8 +936,8 @@ std::vector<ClipboardItem> Database::SearchHistory(
         return static_cast<size_t>(found - all.begin());
     };
 
-    const auto considerFuzzyScore = [&query](std::optional<double> &best, std::wstring_view text) {
-        if (const auto score = FuzzyScore(text, query)) {
+    const auto considerFuzzyScore = [&lower_query](std::optional<double> &best, std::wstring_view text) {
+        if (const auto score = FuzzyScore(text, lower_query)) {
             if (!best || *score < *best) {
                 best = *score;
             }
@@ -936,13 +947,33 @@ std::vector<ClipboardItem> Database::SearchHistory(
     std::vector<size_t> selected;
     selected.reserve(all.size());
     const auto selectExact = [&]() {
-        std::vector<unsigned char> document_matches(all.size(), 0);
-        if (query.size() < 3) {
+        std::wstring lower_text;
+        const auto containsExact = [&](std::wstring_view text) {
+            if (text.size() < lower_query.size()) {
+                return false;
+            }
+            lower_text.resize(text.size());
+            std::transform(text.begin(), text.end(), lower_text.begin(), [](wchar_t character) {
+                return static_cast<wchar_t>(::towlower(character));
+            });
+            return lower_text.find(lower_query) != std::wstring::npos;
+        };
+        std::unordered_set<sqlite3_int64> indexed_ids;
+        std::vector<unsigned char> document_matches;
+        if (query.size() >= 3) {
+            for (const sqlite3_int64 id : SearchIndexIds(query, is_cancelled)) {
+                if (cancelled()) {
+                    return;
+                }
+                indexed_ids.insert(id);
+            }
+        } else {
+            document_matches.resize(all.size());
             ForEachSearchDocument([&](const SearchDocument &document) {
                 const auto index = itemIndexForId(document.id);
                 if (index.has_value()) {
-                    document_matches[*index] = ContainsExact(document.body, query) ||
-                        ContainsExact(document.paths, query);
+                    document_matches[*index] = containsExact(document.body) ||
+                        containsExact(document.paths);
                 }
             }, is_cancelled);
             if (cancelled()) {
@@ -954,8 +985,8 @@ std::vector<ClipboardItem> Database::SearchHistory(
                 return;
             }
             const ClipboardItem &item = all[index];
-            const bool matches_metadata = ContainsExact(item.title, query) ||
-                ContainsExact(item.preview, query);
+            const bool matches_metadata = containsExact(item.title) ||
+                containsExact(item.preview);
             const bool matches_payload = query.size() >= 3
                 ? indexed_ids.contains(item.id)
                 : document_matches[index] != 0;
@@ -965,18 +996,25 @@ std::vector<ClipboardItem> Database::SearchHistory(
         }
     };
     const auto selectRegex = [&]() {
+        std::wregex regex;
+        try {
+            regex.assign(query.begin(), query.end());
+        } catch (const std::regex_error&) {
+            return;
+        }
+        const auto matchesRegex = [&regex](std::wstring_view text) {
+            return ClipboardRules::RegexSearchBounded(regex, text);
+        };
         std::vector<unsigned char> document_matches(all.size(), 0);
-        if (regex) {
-            ForEachSearchDocument([&](const SearchDocument &document) {
-                const auto index = itemIndexForId(document.id);
-                if (index.has_value()) {
-                    document_matches[*index] = matchesRegex(document.body) ||
-                        matchesRegex(document.paths);
-                }
-            }, is_cancelled);
-            if (cancelled()) {
-                return;
+        ForEachSearchDocument([&](const SearchDocument &document) {
+            const auto index = itemIndexForId(document.id);
+            if (index.has_value()) {
+                document_matches[*index] = matchesRegex(document.body) ||
+                    matchesRegex(document.paths);
             }
+        }, is_cancelled);
+        if (cancelled()) {
+            return;
         }
         for (size_t index = 0; index < all.size(); ++index) {
             if (cancelled()) {
@@ -1029,14 +1067,7 @@ std::vector<ClipboardItem> Database::SearchHistory(
         }
     };
 
-    if (query.empty()) {
-        for (size_t index = 0; index < all.size(); ++index) {
-            if (cancelled()) {
-                return {};
-            }
-            selected.push_back(index);
-        }
-    } else if (search_mode == 0) {
+    if (search_mode == 0) {
         selectExact();
     } else if (search_mode == 1) {
         selectFuzzy();
@@ -1044,10 +1075,10 @@ std::vector<ClipboardItem> Database::SearchHistory(
         selectRegex();
     } else {
         selectExact();
-        if (selected.empty()) {
+        if (!cancelled() && selected.empty()) {
             selectRegex();
         }
-        if (selected.empty()) {
+        if (!cancelled() && selected.empty()) {
             selectFuzzy();
         }
     }
@@ -1061,25 +1092,8 @@ std::vector<ClipboardItem> Database::SearchHistory(
         filtered.push_back(std::move(all[index]));
     }
 
-    std::stable_sort(filtered.begin(), filtered.end(), [sort_by, pins_at_bottom, fuzzyResults](const auto &lhs, const auto &rhs) {
-        if (lhs.pinned != rhs.pinned) {
-            return pins_at_bottom ? !lhs.pinned && rhs.pinned : lhs.pinned && !rhs.pinned;
-        }
-        if (fuzzyResults) return false; // stable_sort preserves relevance within each section.
-        if (sort_by == 1 && lhs.first_copied_at != rhs.first_copied_at) {
-            return lhs.first_copied_at > rhs.first_copied_at;
-        }
-        if (sort_by == 2 && lhs.copy_count != rhs.copy_count) {
-            return lhs.copy_count > rhs.copy_count;
-        }
-        if (lhs.copied_at != rhs.copied_at) {
-            return lhs.copied_at > rhs.copied_at;
-        }
-        return lhs.id > rhs.id;
-    });
-    for (auto &item : filtered) {
-        if (cancelled()) return {};
-        LoadPayload(item, PayloadMode::Metadata);
+    if (cancelled() || !sortAndLoad(filtered, fuzzyResults)) {
+        return {};
     }
     return filtered;
 }
@@ -1089,7 +1103,8 @@ std::optional<ClipboardItem> Database::GetItem(sqlite3_int64 id, PayloadMode pay
         m_db,
         "SELECT id, title, preview, application, COALESCE(pin, ''), pinned, "
         "first_copied_at, copied_at, copy_count, has_text, has_image, has_files "
-        "FROM history_items WHERE id = ?1 LIMIT 1;"
+        "FROM history_items WHERE id = ?1 LIMIT 1;",
+        &m_getItemStatement
     );
     CheckSqliteResult(m_db, sqlite3_bind_int64(statement.get(), 1, id), "Unable to bind item id");
     const int result = sqlite3_step(statement.get());
@@ -1134,6 +1149,7 @@ void Database::LoadPayload(ClipboardItem &item, PayloadMode payload_mode) const 
     }
 
     const char *sql = nullptr;
+    sqlite3_stmt **cache = nullptr;
     if (payload_mode == PayloadMode::Full) {
         sql =
             "SELECT format, name, data FROM clipboard_formats "
@@ -1144,6 +1160,7 @@ void Database::LoadPayload(ClipboardItem &item, PayloadMode payload_mode) const 
             "WHERE item_id = ?1 AND (format = 15 OR name COLLATE NOCASE = 'CF_HDROP') "
             "ORDER BY sequence ASC LIMIT 1;";
     } else if (item.has_image) {
+        cache = &m_imagePreviewStatement;
         sql =
             "SELECT format, name, data FROM clipboard_formats "
             "WHERE item_id = ?1 AND ("
@@ -1166,7 +1183,7 @@ void Database::LoadPayload(ClipboardItem &item, PayloadMode payload_mode) const 
         return;
     }
 
-    Statement statement(m_db, sql);
+    Statement statement(m_db, sql, cache);
     CheckSqliteResult(m_db, sqlite3_bind_int64(statement.get(), 1, item.id), "Unable to bind item id");
     while (true) {
         const int result = sqlite3_step(statement.get());

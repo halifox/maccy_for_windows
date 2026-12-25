@@ -492,29 +492,32 @@ std::optional<ClipboardSnapshot> ClipboardMonitor::CaptureClipboard() const {
     const bool has_dib = IsClipboardFormatAvailable(CF_DIB) != FALSE;
     const bool has_dibv5 = IsClipboardFormatAvailable(CF_DIBV5) != FALSE;
     for (UINT format = 0; (format = EnumClipboardFormats(format)) != 0;) {
-        const std::wstring name = ClipboardRules::FormatName(format);
-        if (ShouldIgnoreFormat(format, name)) {
+        ClipboardFormatData data{ClipboardRules::FormatName(format), format, {}};
+        if (ShouldIgnoreFormat(format, data.name)) {
             // Clipboard Viewer Ignore means "skip this entire update" by convention.
-            if (ClipboardRules::IsClipboardViewerIgnoreFormat(format, name)) {
+            if (ClipboardRules::IsClipboardViewerIgnoreFormat(format, data.name)) {
                 return std::nullopt;
             }
             // Other ignored formats: omit that format only (M-20).
             continue;
         }
 
-        const bool is_text = ClipboardRules::IsTextFormat(format, name);
-        const bool is_image = ClipboardRules::IsImageFormat(format, name);
+        const bool is_text = ClipboardRules::IsTextFormat(format, data.name);
+        const bool is_image = ClipboardRules::IsImageFormat(format, data.name);
         const bool is_files = format == CF_HDROP;
         const bool enabled = (is_text && m_settings.save_text) ||
             (is_image && m_settings.save_images) ||
             (is_files && m_settings.save_files);
 
-        ClipboardFormatData data;
+        // Text still supplies the preview and regex input when save_text is off (M-25).
+        const bool probe_text = is_text || ClipboardRules::IsUnicodeTextFormat(data) ||
+            ClipboardRules::IsAnsiTextFormat(data);
+        if ((!enabled && !probe_text) || IsRedundantBitmapFormat(format, has_dib, has_dibv5)) {
+            continue;
+        }
+
         if (format == CF_BITMAP) {
-            if (!enabled || IsRedundantBitmapFormat(format, has_dib, has_dibv5)) {
-                continue;
-            }
-            const auto dib = CaptureBitmapAsDib(static_cast<HBITMAP>(GetClipboardData(format)));
+            auto dib = CaptureBitmapAsDib(static_cast<HBITMAP>(GetClipboardData(format)));
             if (!dib.has_value()) {
                 continue;
             }
@@ -535,19 +538,14 @@ std::optional<ClipboardSnapshot> ClipboardMonitor::CaptureClipboard() const {
             if (source == nullptr) {
                 continue;
             }
-            data.name = name;
-            data.format = format;
             data.bytes.assign(source, source + bytes);
         }
 
-        // Always probe text-like formats for regex ignore, even when save_text is off (M-25).
-        if (is_text || ClipboardRules::IsRichTextFormat(data) ||
-            ClipboardRules::IsUnicodeTextFormat(data) ||
-            ClipboardRules::IsAnsiTextFormat(data)) {
+        if (probe_text) {
             ignore_probe.push_back(data);
         }
 
-        if (!enabled || IsRedundantBitmapFormat(format, has_dib, has_dibv5)) {
+        if (!enabled) {
             continue;
         }
         if (is_text) {
@@ -563,18 +561,15 @@ std::optional<ClipboardSnapshot> ClipboardMonitor::CaptureClipboard() const {
         capture.data.push_back(std::move(data));
     }
 
-    const ClipboardRules::SearchParts ignore_parts =
-        ClipboardRules::SearchPartsFromFormats(ignore_probe);
-    if (!ignore_parts.body.empty() && ShouldIgnoreText(ignore_parts.body)) {
+    std::wstring text = ClipboardRules::SearchPartsFromFormats(ignore_probe).body;
+    if (!text.empty() && ShouldIgnoreText(text)) {
         return std::nullopt;
     }
-    const std::wstring text = ignore_parts.body;
-
     if (capture.data.empty()) {
         return std::nullopt;
     }
     capture.fingerprint = HashCapture(capture.data);
-    capture.preview = !text.empty() ? text : file_preview;
+    capture.preview = !text.empty() ? std::move(text) : std::move(file_preview);
     if (capture.preview.empty() && capture.has_image) {
         capture.preview = Localization::Text(IDS_CONTENT_IMAGE);
     }
