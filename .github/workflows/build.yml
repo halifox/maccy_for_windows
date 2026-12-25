@@ -94,19 +94,41 @@ jobs:
       - name: Create NSIS installer
         run: cpack --config build/Release-vcpkg/CPackConfig.cmake -C Release -G NSIS
 
-      - name: Upload installer
+      - name: Verify installer and generate SHA-256 checksum
+        id: package
+        run: |
+          $version = (Get-Content -LiteralPath version.txt -Raw).Trim()
+          if ($version -cnotmatch '^[0-9]+[.][0-9]+[.][0-9]+$') {
+            throw "Invalid version in version.txt: '$version'."
+          }
+          $expectedName = "MaccyForWindows-$version-x64.exe"
+          $installers = @(Get-ChildItem -LiteralPath . -Filter 'MaccyForWindows-*-x64.exe' -File)
+          if ($installers.Count -ne 1 -or $installers[0].Name -cne $expectedName) {
+            throw "Expected exactly one x64 installer named '$expectedName'. Found: $($installers.Name -join ', ')."
+          }
+          if ($env:MACCY_RELEASE_TAG -and $env:MACCY_RELEASE_TAG -cne "v$version") {
+            throw "Release tag '$env:MACCY_RELEASE_TAG' does not match installer '$expectedName'."
+          }
+          $hash = (Get-FileHash -LiteralPath $installers[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          [IO.File]::WriteAllText((Join-Path $env:GITHUB_WORKSPACE 'SHA256SUMS.txt'), "$hash  $expectedName" + [char]10)
+          "installer=$expectedName" >> $env:GITHUB_OUTPUT
+
+      - name: Upload installer and checksum
         uses: actions/upload-artifact@v7
         with:
           name: maccy-windows-x64
-          path: MaccyForWindows-*-x64.exe
+          path: |
+            ${{ steps.package.outputs.installer }}
+            SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 1
 
-      - name: Upload installer to Release
+      - name: Upload installer and checksum to Release
         if: inputs.release_tag != ''
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$env:MACCY_RELEASE_TAG" MaccyForWindows-*-x64.exe --repo "$env:GITHUB_REPOSITORY" --clobber
+          MACCY_INSTALLER: ${{ steps.package.outputs.installer }}
+        run: gh release upload "$env:MACCY_RELEASE_TAG" "$env:MACCY_INSTALLER" SHA256SUMS.txt --repo "$env:GITHUB_REPOSITORY" --clobber
 
       - name: Publish Release
         if: inputs.release_tag != ''
