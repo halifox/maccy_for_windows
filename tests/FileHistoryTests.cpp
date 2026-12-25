@@ -202,6 +202,136 @@ struct TemporaryFile {
     }
 };
 
+void CheckExactSearchAfterWarmup() {
+    TemporaryFile file;
+    Database database(file.path);
+    auto capture = Capture(Files({LR"(C:\pathneedle.txt)"}));
+    capture.title = L"titleneedle";
+    capture.preview = L"previewneedle";
+    capture.has_text = true;
+    ClipboardFormatData text{L"CF_UNICODETEXT", CF_UNICODETEXT};
+    constexpr wchar_t body[] = L"bodyneedle \U0001F600x";
+    text.bytes.resize(sizeof(body));
+    std::memcpy(text.bytes.data(), body, sizeof(body));
+    capture.data.push_back(std::move(text));
+    database.SaveClipboard(capture, 10);
+
+    const auto search = [&](std::wstring_view query, int mode = 0) {
+        return database.SearchHistory(query, mode, 0, false);
+    };
+    const auto warm = search(L"bodyneedle");
+    Check(warm.size() == 1, "Exact warmup must find a body-only term");
+    const auto id = warm.front().id;
+    const auto finds = [&](std::wstring_view query, int mode = 0) {
+        const auto result = search(query, mode);
+        return result.size() == 1 && result.front().id == id;
+    };
+    Check(finds(L"TITLEneedle"), "Warm exact search lost a title-only term");
+    Check(finds(L"previewneedle"), "Warm exact search lost a preview-only term");
+    Check(finds(L"bodyneedle"), "Warm exact search lost a body-only term");
+    Check(finds(L"pathneedle"), "Warm exact search lost a path-only term");
+
+    auto extra = Capture(Files({LR"(C:\localfile.txt)"}));
+    extra.fingerprint = L"local-write";
+    extra.title = L"localneedle";
+    database.SaveClipboard(extra, 10);
+    const auto local = search(L"localneedle");
+    Check(local.size() == 1, "Exact search must see writes on its own connection");
+    database.DeleteItem(local.front().id);
+    Check(search(L"localneedle").empty(), "Exact search returned a deleted item");
+
+    Database writer(file.path);
+    writer.UpdatePinnedMetadata(id, L"a", L"committedneedle");
+    Check(finds(L"committedneedle"), "Exact search must see a title committed by another connection");
+    Check(search(L"titleneedle").empty(), "Exact search kept an old title after another connection committed");
+
+    int cancellation_checks = 0;
+    const auto cancelled = database.SearchHistory(L"committedneedle", 0, 0, false, [&] {
+        return ++cancellation_checks >= 2;
+    });
+    Check(cancellation_checks >= 2 && cancelled.empty(), "Cancelled exact search returned results");
+    Check(finds(L"committedneedle"), "Cancellation affected a subsequent exact search");
+
+    {
+        const auto transaction = database.BeginTransaction();
+        database.UpdatePinnedMetadata(id, L"a", L"uncommittedneedle");
+        Check(finds(L"uncommittedneedle"), "Exact search must see its own transaction's title");
+    }
+    Check(search(L"uncommittedneedle").empty(), "Exact search kept a rolled-back title");
+    Check(finds(L"committedneedle"), "Exact search lost the restored title after rollback");
+
+    auto decoy = Capture(Files({LR"(C:\other.txt)"}));
+    decoy.fingerprint = L"fuzzy-decoy";
+    decoy.title = L"\U0001F600-x";
+    database.SaveClipboard(decoy, 10);
+    constexpr std::wstring_view short_query = L"\U0001F600X";
+    static_assert(short_query.size() == 3);
+    // FTS trigrams count code points. The mixed search must stop at the literal match.
+    Check(finds(short_query, 3), "Mixed search must prefer the body-only two-code-point match");
+    Check(finds(short_query), "Exact search must find the body-only two-code-point match");
+}
+
+void CheckExactSearchAgainstUncached() {
+    Database database(L":memory:");
+    const auto save = [&](const wchar_t *key, const wchar_t *title, const wchar_t *preview,
+                          const wchar_t *path, std::wstring_view body = {}) {
+        auto capture = Capture(Files({path}));
+        capture.fingerprint = key;
+        capture.title = title;
+        capture.preview = preview;
+        if (!body.empty()) {
+            ClipboardFormatData text{L"CF_UNICODETEXT", CF_UNICODETEXT};
+            text.bytes.resize(body.size() * sizeof(wchar_t));
+            std::memcpy(text.bytes.data(), body.data(), text.bytes.size());
+            capture.data.push_back(std::move(text));
+            capture.has_text = true;
+        }
+        database.SaveClipboard(capture, 10);
+    };
+    save(L"warm", L"bbb", L"bbbbb", LR"(C:\first.txt)");
+    save(L"warm-title", L"bbbbb", L"ababa", LR"(C:\fifth.txt)");
+    save(L"title", L"aaa bbb", L"plain", LR"(C:\second.txt)");
+    save(L"body", L"other", L"plain", LR"(C:\abbba.txt)", L"babab");
+    save(L"split", L"aa", L"bb", LR"(C:\fourth.txt)");
+
+    const auto history = database.SearchHistory(L"", 0, 0, false);
+    for (const auto &item : history) {
+        if (item.title == L"aaa bbb") database.TogglePin(item.id, L"a", true);
+        if (item.title == L"bbb") database.MarkCopied(item.id);
+    }
+    // The warmup matches one short-titled item's preview and another item's title.
+    // The latter item's preview must still contribute the trigram "aba".
+    Check(database.SearchHistory(L"bbbbb", 0, 0, false).size() == 2, "Exact warmup failed");
+
+    for (int length = 3; length <= 5; ++length) {
+        for (unsigned mask = 0; mask < (1u << length); ++mask) {
+            std::wstring query(length, L'a');
+            for (int bit = 0; bit < length; ++bit) {
+                if ((mask & (1u << bit)) != 0) query[bit] = L'b';
+            }
+            for (const bool pins_at_bottom : {false, true}) {
+                constexpr std::wstring_view image_placeholder = L"[Image]";
+                const std::optional<std::wstring_view> placeholder = pins_at_bottom
+                    ? std::optional{image_placeholder} : std::nullopt;
+                const auto hot = database.SearchHistory(query, 0, 2, pins_at_bottom, {}, placeholder);
+                const auto uncached = [&] {
+                    const auto transaction = database.BeginTransaction();
+                    return database.SearchHistory(query, 0, 2, pins_at_bottom, {}, placeholder);
+                }();
+                if (query == L"aabb") {
+                    Check(hot.empty(), "Exact search must keep title and preview boundaries");
+                }
+                Check(hot.size() == uncached.size(), "Hot and uncached exact result counts differ");
+                for (size_t index = 0; index < hot.size(); ++index) {
+                    Check(hot[index].id == uncached[index].id, "Hot and uncached exact result order differs");
+                    Check(hot[index].preview == uncached[index].preview, "Hot and uncached exact previews differ");
+                    Check(hot[index].file_paths == uncached[index].file_paths, "Hot and uncached exact paths differ");
+                }
+            }
+        }
+    }
+}
+
 void CheckReadOnlyDatabase() {
     TemporaryFile file;
     Database writer(file.path);
@@ -283,6 +413,8 @@ int main() {
         CheckFileMetadata();
         CheckSearchHistory();
         CheckDisplaySearchHistory();
+        CheckExactSearchAfterWarmup();
+        CheckExactSearchAgainstUncached();
         CheckRepeatedImageQueries();
         CheckReadOnlyDatabase();
         CheckImagePreview();

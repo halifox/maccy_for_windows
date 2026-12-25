@@ -231,6 +231,19 @@ if(MSVC)
 endif()
 add_test(NAME maccy_file_history_tests COMMAND maccy_file_history_tests)
 
+add_executable(maccy_search_benchmark EXCLUDE_FROM_ALL
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/SearchBenchmark.cpp"
+        "${MACCY_SOURCE_DIR}/ClipboardRules.cpp"
+        "${MACCY_SOURCE_DIR}/Database.cpp"
+)
+target_include_directories(maccy_search_benchmark PRIVATE
+        "${MACCY_GENERATED_DIR}" "${MACCY_SOURCE_DIR}")
+target_compile_definitions(maccy_search_benchmark PRIVATE UNICODE _UNICODE)
+target_link_libraries(maccy_search_benchmark PRIVATE unofficial::sqlite3::sqlite3 user32)
+if(MSVC)
+    target_compile_options(maccy_search_benchmark PRIVATE /utf-8)
+endif()
+
 include(GNUInstallDirs)
 
 install(TARGETS maccy
