@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.5.1](https://github.com/halifox/maccy_for_windows/compare/v1.5.0...v1.5.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* **ui:** select installed fonts by locale and consolidate third-party notices ([8834d12](https://github.com/halifox/maccy_for_windows/commit/8834d12f0b7313fc0e1a85d479af358af9d15c6a))
+
 ## [1.5.0](https://github.com/halifox/maccy_for_windows/compare/v1.4.5...v1.5.0) (2026-12-25)
 
 
