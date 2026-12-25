@@ -130,7 +130,7 @@ CTest 当前主要验证构建流程；在新增测试之前，`ctest` 通过不
 - 版本或 commit；
 - 原始许可证；
 - 是否需要保留版权声明；
-- 是否需要更新 THIRD_PARTY_NOTICES。
+- 是否需要更新[第三方内容说明](THIRD_PARTY_NOTICES.md)。
 
 不得暗示本项目获得 Maccy 官方商标、Logo 或项目授权。
 
