@@ -16,6 +16,13 @@
 #include <shellapi.h>
 #include <shlobj.h>
 
+#ifndef MACCY_DB_CACHE_KIB
+#define MACCY_DB_CACHE_KIB 256
+#endif
+#ifndef MACCY_PREVIEW_DB_CACHE_KIB
+#define MACCY_PREVIEW_DB_CACHE_KIB 128
+#endif
+
 namespace {
 
 std::runtime_error MakeSqliteError(sqlite3 *db, const char *operation) {
@@ -227,14 +234,21 @@ void Database::Transaction::Commit() {
     m_committed = true;
 }
 
-Database::Database(const std::filesystem::path &path)
+Database::Database(const std::filesystem::path &path, OpenMode mode)
     : m_path(path) {
-    const auto parent = path.parent_path();
-    if (!parent.empty()) {
-        std::filesystem::create_directories(parent);
+    const bool read_only = mode == OpenMode::ReadOnly;
+    int result;
+    if (read_only) {
+        const auto utf8_path = path.u8string();
+        result = sqlite3_open_v2(reinterpret_cast<const char *>(utf8_path.c_str()),
+            &m_db, SQLITE_OPEN_READONLY, nullptr);
+    } else {
+        const auto parent = path.parent_path();
+        if (!parent.empty()) {
+            std::filesystem::create_directories(parent);
+        }
+        result = sqlite3_open16(path.c_str(), &m_db);
     }
-
-    const int result = sqlite3_open16(path.c_str(), &m_db);
     if (result != SQLITE_OK) {
         const auto error = MakeSqliteError(m_db, "Unable to open SQLite database");
         sqlite3_close(m_db);
@@ -243,12 +257,18 @@ Database::Database(const std::filesystem::path &path)
     }
 
     try {
+        Exec("PRAGMA busy_timeout = 5000;");
+        const int cache_kib = read_only ? MACCY_PREVIEW_DB_CACHE_KIB : MACCY_DB_CACHE_KIB;
+        static_assert(MACCY_DB_CACHE_KIB > 0 && MACCY_PREVIEW_DB_CACHE_KIB > 0);
+        Exec("PRAGMA cache_size = -" + std::to_string(cache_kib) + ";");
+        if (read_only) {
+            return;
+        }
         Exec("PRAGMA foreign_keys = ON;");
         Exec("PRAGMA auto_vacuum = INCREMENTAL;");
         Exec("PRAGMA journal_mode = WAL;");
         Exec("PRAGMA synchronous = NORMAL;");
         Exec("PRAGMA temp_store = MEMORY;");
-        Exec("PRAGMA busy_timeout = 5000;");
         Exec(
             "CREATE TABLE IF NOT EXISTS app_state ("
             "key TEXT PRIMARY KEY,"
@@ -288,6 +308,10 @@ Database::~Database() {
     if (m_db != nullptr) {
         sqlite3_close(m_db);
     }
+}
+
+void Database::ReleaseMemory() const noexcept {
+    sqlite3_db_release_memory(m_db);
 }
 
 void Database::CreateHistoryTables() {
@@ -855,7 +879,8 @@ std::vector<ClipboardItem> Database::SearchHistory(
     int search_mode,
     int sort_by,
     bool pins_at_bottom,
-    SearchCancellation is_cancelled
+    SearchCancellation is_cancelled,
+    std::optional<std::wstring_view> display_image_placeholder
 ) const {
     const auto cancelled = [&]() {
         return is_cancelled && is_cancelled();
@@ -864,13 +889,19 @@ std::vector<ClipboardItem> Database::SearchHistory(
         return {};
     }
 
-    // Truncate preview for list/search metadata to cut memory and regex cost (M-10).
-    Statement statement(
-        m_db,
-        "SELECT id, title, substr(preview, 1, 4096), application, COALESCE(pin, ''), pinned, "
+    // Empty display queries can skip preview materialization inside SQLite.
+    const bool omit_display_preview = query.empty() && display_image_placeholder.has_value();
+    std::string sql = "SELECT id, title, ";
+    sql += omit_display_preview
+        ? "CASE WHEN title <> '' AND title <> ?1 THEN NULL ELSE substr(preview, 1, 4096) END"
+        : "substr(preview, 1, 4096)";
+    sql += ", application, COALESCE(pin, ''), pinned, "
         "first_copied_at, copied_at, copy_count, has_text, has_image, has_files "
-        "FROM history_items ORDER BY id DESC;"
-    );
+        "FROM history_items ORDER BY id DESC;";
+    Statement statement(m_db, sql.c_str());
+    if (omit_display_preview) {
+        BindText16(m_db, statement.get(), 1, *display_image_placeholder);
+    }
 
     std::vector<ClipboardItem> all;
     while (true) {
@@ -1089,7 +1120,12 @@ std::vector<ClipboardItem> Database::SearchHistory(
         if (cancelled()) {
             return {};
         }
-        filtered.push_back(std::move(all[index]));
+        auto &item = all[index];
+        if (display_image_placeholder && !item.title.empty() &&
+            item.title != *display_image_placeholder) {
+            std::wstring{}.swap(item.preview);
+        }
+        filtered.push_back(std::move(item));
     }
 
     if (cancelled() || !sortAndLoad(filtered, fuzzyResults)) {
@@ -1161,9 +1197,10 @@ void Database::LoadPayload(ClipboardItem &item, PayloadMode payload_mode) const 
             "ORDER BY sequence ASC LIMIT 1;";
     } else if (item.has_image) {
         cache = &m_imagePreviewStatement;
+        // Keep image BLOBs out of the format-priority sort.
         sql =
             "SELECT format, name, data FROM clipboard_formats "
-            "WHERE item_id = ?1 AND ("
+            "WHERE rowid = (SELECT rowid FROM clipboard_formats WHERE item_id = ?1 AND ("
             "format IN (8, 17) OR name COLLATE NOCASE IN ("
             "'PNG', 'image/png', 'JFIF', 'image/jpeg', 'TIFF', 'image/tiff', "
             "'HEIC', 'image/heic')) "
@@ -1171,7 +1208,7 @@ void Database::LoadPayload(ClipboardItem &item, PayloadMode payload_mode) const 
             "WHEN name COLLATE NOCASE IN ('PNG', 'image/png', 'JFIF', 'image/jpeg', "
             "'TIFF', 'image/tiff', 'HEIC', 'image/heic') THEN 0 "
             "WHEN format = 17 THEN 1 "
-            "WHEN format = 8 THEN 2 ELSE 3 END, sequence ASC LIMIT 1;";
+            "WHEN format = 8 THEN 2 ELSE 3 END, sequence ASC LIMIT 1);";
     } else if (item.has_text) {
         sql =
             "SELECT format, name, data FROM clipboard_formats "

@@ -68,6 +68,24 @@ bool CheckPinKeys() {
         std::find(available.begin(), available.end(), L'p') == available.end();
 }
 
+bool CheckSearchTextPriority() {
+    const ClipboardFormatData html{L"HTML Format", 0, {'<', 'b', '>', 'h', '<', '/', 'b', '>'}};
+    const ClipboardFormatData rtf{L"Rich Text Format", 0, {'{', 'r', '}'}};
+    const ClipboardFormatData ansi{L"CF_TEXT", CF_TEXT, {'a', 0, 'z'}};
+    const ClipboardFormatData empty_unicode{L"CF_UNICODETEXT", CF_UNICODETEXT, {0, 0}};
+    const ClipboardFormatData unicode{L"CF_UNICODETEXT", CF_UNICODETEXT, {'u', 0, 0, 0}};
+    const ClipboardFormatData later_unicode{L"CF_UNICODETEXT", CF_UNICODETEXT, {'v', 0}};
+
+    ClipboardRules::SearchText text;
+    // A probe can decode clipboard bytes even when the stored format has no payload.
+    text.Add(empty_unicode, unicode.bytes);
+    return std::move(text).Take() == L"u" &&
+        ClipboardRules::SearchPartsFromFormats({html, rtf}).body == L"h" &&
+        ClipboardRules::SearchPartsFromFormats({rtf, html}).body == L"r" &&
+        ClipboardRules::SearchPartsFromFormats({html, ansi, empty_unicode}).body == L"a" &&
+        ClipboardRules::SearchPartsFromFormats({html, ansi, empty_unicode, unicode, later_unicode}).body == L"u";
+}
+
 bool CheckStripMarkup() {
     const std::wstring html =
         L"Version:1.0\r\n\r\n"
@@ -111,5 +129,6 @@ int main() {
     if (!CheckBoundedDecoding()) return 4;
     if (!CheckStripMarkup()) return 5;
     if (!CheckRegexBoundAndIgnoreAliases()) return 6;
+    if (!CheckSearchTextPriority()) return 7;
     return 0;
 }

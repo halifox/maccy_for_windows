@@ -488,7 +488,7 @@ std::optional<ClipboardSnapshot> ClipboardMonitor::CaptureClipboard() const {
     capture.has_image = false;
     capture.has_files = false;
     std::wstring file_preview;
-    std::vector<ClipboardFormatData> ignore_probe;
+    ClipboardRules::SearchText search_text;
     const bool has_dib = IsClipboardFormatAvailable(CF_DIB) != FALSE;
     const bool has_dibv5 = IsClipboardFormatAvailable(CF_DIBV5) != FALSE;
     for (UINT format = 0; (format = EnumClipboardFormats(format)) != 0;) {
@@ -524,6 +524,9 @@ std::optional<ClipboardSnapshot> ClipboardMonitor::CaptureClipboard() const {
             data.name = L"CF_DIB";
             data.format = CF_DIB;
             data.bytes = std::move(*dib);
+            if (probe_text) {
+                search_text.Add(data, data.bytes);
+            }
         } else {
             const HGLOBAL handle = static_cast<HGLOBAL>(GetClipboardData(format));
             if (handle == nullptr) {
@@ -538,11 +541,12 @@ std::optional<ClipboardSnapshot> ClipboardMonitor::CaptureClipboard() const {
             if (source == nullptr) {
                 continue;
             }
-            data.bytes.assign(source, source + bytes);
-        }
-
-        if (probe_text) {
-            ignore_probe.push_back(data);
+            if (probe_text) {
+                search_text.Add(data, std::span(source, bytes));
+            }
+            if (enabled) {
+                data.bytes.assign(source, source + bytes);
+            }
         }
 
         if (!enabled) {
@@ -561,7 +565,7 @@ std::optional<ClipboardSnapshot> ClipboardMonitor::CaptureClipboard() const {
         capture.data.push_back(std::move(data));
     }
 
-    std::wstring text = ClipboardRules::SearchPartsFromFormats(ignore_probe).body;
+    std::wstring text = std::move(search_text).Take();
     if (!text.empty() && ShouldIgnoreText(text)) {
         return std::nullopt;
     }

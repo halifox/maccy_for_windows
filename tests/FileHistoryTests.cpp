@@ -123,6 +123,44 @@ void CheckSearchHistory() {
         "Mixed search must try fuzzy matching after an invalid regex");
 }
 
+void CheckDisplaySearchHistory() {
+    Database database(L":memory:");
+    constexpr std::wstring_view placeholder = L"[Image]";
+    auto titled = Capture(Files({LR"(C:\report.txt)"}));
+    titled.preview = L"needle " + std::wstring(4000, L'x');
+    database.SaveClipboard(titled, 10);
+
+    ClipboardSnapshot fallback;
+    fallback.fingerprint = L"empty-title";
+    fallback.preview = L"Fallback text";
+    fallback.data.push_back({L"CF_DIB", CF_DIB, {1, 2, 3}});
+    database.SaveClipboard(fallback, 10);
+    fallback.fingerprint = L"placeholder-title";
+    fallback.title = placeholder;
+    fallback.has_image = true;
+    database.SaveClipboard(fallback, 10);
+
+    const auto original = database.SearchHistory(L"needle", 0, 0, false);
+    Check(original.size() == 1 && original.front().preview == titled.preview,
+        "Default searches must preserve matching previews");
+    database.TogglePin(original.front().id, L"a", true);
+    const auto list = database.SearchHistory(L"", 0, 0, false, {}, placeholder);
+    Check(list.size() == 3 && list.front().pinned && list.front().preview.empty() &&
+        list.front().file_paths == std::vector<std::wstring>{LR"(C:\report.txt)"},
+        "Compact list must preserve pinned file metadata and omit unused previews");
+    Check(list[1].preview == fallback.preview && list[2].preview == fallback.preview,
+        "Compact list must preserve preview fallbacks for missing and placeholder titles");
+
+    for (int mode = 0; mode <= 3; ++mode) {
+        const auto matches = database.SearchHistory(L"needle", mode, 0, false, {}, placeholder);
+        Check(matches.size() == 1 && matches.front().id == original.front().id &&
+            matches.front().preview.empty(), "Compact searches must match before dropping previews");
+        const auto fallbacks = database.SearchHistory(L"Fallback", mode, 0, false, {}, placeholder);
+        Check(fallbacks.size() == 2 && fallbacks.front().preview == fallback.preview &&
+            fallbacks.back().preview == fallback.preview, "Compact search lost a matched preview fallback");
+    }
+}
+
 void CheckRepeatedImageQueries() {
     Database database(L":memory:");
     ClipboardSnapshot image;
@@ -163,6 +201,27 @@ struct TemporaryFile {
         std::filesystem::remove(path, error);
     }
 };
+
+void CheckReadOnlyDatabase() {
+    TemporaryFile file;
+    Database writer(file.path);
+    Database reader(file.path, Database::OpenMode::ReadOnly);
+    const auto capture = Capture(Files({LR"(C:\report.txt)"}));
+    writer.SaveClipboard(capture, 10);
+    const auto history = reader.SearchHistory(L"", 0, 0, false);
+    Check(history.size() == 1, "Read-only database must see committed WAL writes");
+    const auto item = reader.GetItem(history.front().id, PayloadMode::Preview);
+    Check(item && item->file_paths == std::vector<std::wstring>{LR"(C:\report.txt)"},
+        "Read-only connection must read preview data");
+    reader.ReleaseMemory();
+    bool write_rejected = false;
+    try {
+        reader.SetSetting(L"read-only-test", L"1");
+    } catch (const std::runtime_error &) {
+        write_rejected = true;
+    }
+    Check(write_rejected, "Read-only database must reject writes");
+}
 
 void CheckImagePreview() {
     BITMAPINFOHEADER info{};
@@ -223,7 +282,9 @@ int main() {
     try {
         CheckFileMetadata();
         CheckSearchHistory();
+        CheckDisplaySearchHistory();
         CheckRepeatedImageQueries();
+        CheckReadOnlyDatabase();
         CheckImagePreview();
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';

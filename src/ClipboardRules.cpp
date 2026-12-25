@@ -15,12 +15,6 @@
 namespace ClipboardRules {
 namespace {
 
-struct SearchAccumulator {
-    std::wstring unicode_text;
-    std::wstring ansi_text;
-    std::wstring rich_text;
-    std::wstring paths;
-};
 
 } // namespace
 
@@ -242,7 +236,7 @@ bool IsDib(const ClipboardFormatData &data) {
 }
 
 std::wstring DecodeUnicodeText(
-    const std::vector<unsigned char> &bytes,
+    std::span<const unsigned char> bytes,
     size_t maximum_characters
 ) {
     if (bytes.size() < sizeof(wchar_t) || maximum_characters == 0) {
@@ -259,7 +253,7 @@ std::wstring DecodeUnicodeText(
 }
 
 std::wstring DecodeAnsiText(
-    const std::vector<unsigned char> &bytes,
+    std::span<const unsigned char> bytes,
     size_t maximum_characters
 ) {
     if (bytes.empty() || maximum_characters == 0) {
@@ -311,7 +305,7 @@ std::wstring DecodeAnsiText(
 }
 
 std::wstring DecodeByteText(
-    const std::vector<unsigned char> &bytes,
+    std::span<const unsigned char> bytes,
     size_t maximum_characters
 ) {
     if (bytes.empty() || maximum_characters == 0) {
@@ -616,30 +610,37 @@ std::wstring ExtractDropPaths(const std::vector<unsigned char> &bytes) {
     return result;
 }
 
+bool SearchText::Add(const ClipboardFormatData &format, std::span<const unsigned char> bytes) {
+    if (IsUnicodeTextFormat(format) && unicode.empty()) {
+        unicode = DecodeUnicodeText(bytes);
+    } else if (IsAnsiTextFormat(format) && ansi.empty()) {
+        ansi = DecodeAnsiText(bytes);
+    } else if (IsRichTextFormat(format) && rich.empty()) {
+        std::wstring decoded = DecodeByteText(bytes);
+        rich = EqualInsensitive(format.name, L"HTML Format")
+            ? StripHtml(std::move(decoded))
+            : StripRtf(decoded);
+    } else {
+        return false;
+    }
+    return true;
+}
+
+std::wstring SearchText::Take() && {
+    if (!unicode.empty()) return std::move(unicode);
+    if (!ansi.empty()) return std::move(ansi);
+    return std::move(rich);
+}
+
 SearchParts SearchPartsFromFormats(const std::vector<ClipboardFormatData> &data) {
-    SearchAccumulator accumulator;
+    SearchText text;
+    SearchParts result;
     for (const ClipboardFormatData &format : data) {
-        if (IsUnicodeTextFormat(format) && accumulator.unicode_text.empty()) {
-            accumulator.unicode_text = DecodeUnicodeText(format.bytes);
-        } else if (IsAnsiTextFormat(format) && accumulator.ansi_text.empty()) {
-            accumulator.ansi_text = DecodeAnsiText(format.bytes);
-        } else if (IsRichTextFormat(format) && accumulator.rich_text.empty()) {
-            const std::wstring decoded = DecodeByteText(format.bytes);
-            accumulator.rich_text = EqualInsensitive(format.name, L"HTML Format")
-                ? StripHtml(decoded)
-                : StripRtf(decoded);
-        } else if (IsFilesFormat(format) && accumulator.paths.empty()) {
-            accumulator.paths = ExtractDropPaths(format.bytes);
+        if (!text.Add(format, format.bytes) && IsFilesFormat(format) && result.paths.empty()) {
+            result.paths = ExtractDropPaths(format.bytes);
         }
     }
-
-    SearchParts result;
-    result.body = !accumulator.unicode_text.empty()
-        ? std::move(accumulator.unicode_text)
-        : (!accumulator.ansi_text.empty()
-            ? std::move(accumulator.ansi_text)
-            : std::move(accumulator.rich_text));
-    result.paths = std::move(accumulator.paths);
+    result.body = std::move(text).Take();
     return result;
 }
 

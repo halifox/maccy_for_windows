@@ -1,4 +1,6 @@
 #include "HistoryRenderer.h"
+
+#include <system_error>
 #include "UiFont.h"
 #include "ClipboardRules.h"
 #include "GdiScope.h"
@@ -91,11 +93,6 @@ HistoryRenderer::~HistoryRenderer() {
 
 bool HistoryRenderer::Initialize(CWindow owner) {
     m_owner = owner.m_hWnd;
-    if (!m_iconThread.joinable()) {
-        m_iconThread = std::jthread([this](std::stop_token stop_token) {
-            IconThreadMain(stop_token);
-        });
-    }
     return UpdateFonts(UiFont::DpiForWindow(owner.m_hWnd));
 }
 
@@ -131,10 +128,14 @@ bool HistoryRenderer::UpdateFonts(UINT dpi) {
 
 void HistoryRenderer::Shutdown() {
     if (m_iconThread.joinable()) {
-        m_iconThread.request_stop();
+        {
+            std::lock_guard lock(m_iconMutex);
+            m_iconThread.request_stop();
+        }
         m_iconCv.notify_all();
         m_iconThread.join();
     }
+    m_iconJobs.clear();
     {
         std::lock_guard lock(m_iconResultMutex);
         m_iconResults.clear();
@@ -574,8 +575,18 @@ UniqueIcon HistoryRenderer::LoadShellIcon(const std::wstring &path) {
 }
 
 void HistoryRenderer::QueueIcon(std::wstring key, std::wstring path) {
-    if (key.empty() || m_iconQueued.contains(key) || m_iconCache.contains(key)) {
+    if (m_owner == nullptr || key.empty() || m_iconQueued.contains(key) || m_iconCache.contains(key)) {
         return;
+    }
+    if (!m_iconThread.joinable()) {
+        try {
+            m_iconThread = std::jthread([this](std::stop_token stop_token) {
+                IconThreadMain(stop_token);
+            });
+        } catch (const std::system_error &) {
+            ::OutputDebugStringA("Unable to start history icon worker thread\n");
+            return;
+        }
     }
     m_iconQueued.insert(key);
     {
@@ -588,7 +599,6 @@ void HistoryRenderer::QueueIcon(std::wstring key, std::wstring path) {
 void HistoryRenderer::IconThreadMain(std::stop_token stop_token) {
     const HRESULT com = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     const bool uninitialize = SUCCEEDED(com);
-    std::stop_callback wake(stop_token, [this] { m_iconCv.notify_all(); });
     while (!stop_token.stop_requested()) {
         IconJob job;
         {
@@ -602,7 +612,10 @@ void HistoryRenderer::IconThreadMain(std::stop_token stop_token) {
             job = std::move(m_iconJobs.front());
             m_iconJobs.pop_front();
         }
-        IconResult result{std::move(job.key), LoadShellIcon(job.path)};
+        IconResult result{
+            std::move(job.key),
+            SUCCEEDED(com) || com == RPC_E_CHANGED_MODE ? LoadShellIcon(job.path) : UniqueIcon{}
+        };
         {
             std::lock_guard lock(m_iconResultMutex);
             m_iconResults.push_back(std::move(result));

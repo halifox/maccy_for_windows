@@ -76,7 +76,7 @@ namespace AppConstants {
         constexpr std::size_t kThumbnailCacheCount = 64;
         constexpr std::size_t kThumbnailCacheBytes = 4 * 1024 * 1024;
         constexpr std::size_t kThumbnailRecentCount = 8;
-        constexpr std::size_t kThumbnailInFlightCount = 2;
+        constexpr std::size_t kThumbnailInFlightCount = 1;
         constexpr int kFooterButtonCount = 4;
         constexpr int kHistoryItemHeight = 22;
         constexpr int kMinimumPopupWidth = 320;

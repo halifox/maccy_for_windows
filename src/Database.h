@@ -16,6 +16,7 @@
 class Database {
 public:
     using SearchCancellation = std::function<bool()>;
+    enum class OpenMode { ReadWrite, ReadOnly };
 
     class Transaction {
     public:
@@ -34,8 +35,9 @@ public:
         bool m_committed = false;
     };
 
-    explicit Database(const std::filesystem::path &path);
+    explicit Database(const std::filesystem::path &path, OpenMode mode = OpenMode::ReadWrite);
     ~Database();
+    void ReleaseMemory() const noexcept;
 
     Database(const Database &) = delete;
     Database &operator=(const Database &) = delete;
@@ -56,7 +58,8 @@ public:
         int search_mode,
         int sort_by,
         bool pins_at_bottom,
-        SearchCancellation is_cancelled = {}
+        SearchCancellation is_cancelled = {},
+        std::optional<std::wstring_view> display_image_placeholder = std::nullopt
     ) const;
     std::optional<ClipboardItem> GetItem(
         sqlite3_int64 id,

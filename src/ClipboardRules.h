@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <regex>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -52,15 +53,15 @@ bool IsEncodedImageName(std::wstring_view name);
 bool IsDib(const ClipboardFormatData &data);
 
 std::wstring DecodeUnicodeText(
-    const std::vector<unsigned char> &bytes,
+    std::span<const unsigned char> bytes,
     size_t maximum_characters = std::wstring::npos
 );
 std::wstring DecodeAnsiText(
-    const std::vector<unsigned char> &bytes,
+    std::span<const unsigned char> bytes,
     size_t maximum_characters = std::wstring::npos
 );
 std::wstring DecodeByteText(
-    const std::vector<unsigned char> &bytes,
+    std::span<const unsigned char> bytes,
     size_t maximum_characters = std::wstring::npos
 );
 std::wstring StripHtml(std::wstring value);
@@ -71,6 +72,15 @@ std::vector<std::wstring> DecodeDropPaths(const std::vector<unsigned char> &byte
 struct SearchParts {
     std::wstring body;
     std::wstring paths;
+};
+
+struct SearchText {
+    std::wstring unicode;
+    std::wstring ansi;
+    std::wstring rich;
+
+    bool Add(const ClipboardFormatData &format, std::span<const unsigned char> bytes);
+    std::wstring Take() &&;
 };
 
 SearchParts SearchPartsFromFormats(const std::vector<ClipboardFormatData> &data);
