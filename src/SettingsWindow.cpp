@@ -20,8 +20,20 @@
 
 #include "PinKeys.h"
 #include "TrayIcon.h"
+#include "UiFont.h"
 
 namespace {
+
+void ApplyDialogFont(CWindow dialog, CFont &owned_font) {
+    CFont font(UiFont::Create(UiFont::DpiForWindow(dialog), UiFont::kBodyPointSize));
+    if (font.IsNull()) {
+        return;
+    }
+    dialog.SetFont(font, TRUE);
+    dialog.SendMessageToDescendants(WM_SETFONT, reinterpret_cast<WPARAM>(font.m_hFont), TRUE);
+    // Keep the previous font alive until all of its controls use the new one.
+    owned_font.Attach(font.Detach());
+}
 
 std::wstring ReadWindowText(CWindow window) {
     if (window.m_hWnd == nullptr) {
@@ -128,6 +140,7 @@ EditPinDialog::EditPinDialog(const AppSettings &settings, sqlite3_int64 item_id,
 
 LRESULT EditPinDialog::OnInitDialog(UINT, WPARAM, LPARAM, BOOL &handled) {
     handled = TRUE;
+    ApplyDialogFont(m_hWnd, m_font);
     CenterWindow(GetParent());
 
     SetWindowText(Localization::Text(IDS_EDIT_PIN_TITLE).c_str());
@@ -241,6 +254,7 @@ EditIgnoreDialog::EditIgnoreDialog(const std::wstring &value, const std::wstring
 
 LRESULT EditIgnoreDialog::OnInitDialog(UINT, WPARAM, LPARAM, BOOL &handled) {
     handled = TRUE;
+    ApplyDialogFont(m_hWnd, m_font);
     CenterWindow(GetParent());
 
     SetWindowText(Localization::Text(IDS_EDIT_IGNORE_TITLE).c_str());
@@ -418,12 +432,6 @@ int ComboSelection(CComboBox window, int fallback = 0) {
 
 void AddComboItem(CComboBox combo, const wchar_t *text) {
     combo.AddString(text);
-}
-
-void SetControlFont(CWindow window) {
-    if (window.m_hWnd != nullptr) {
-        window.SetFont(static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT)), TRUE);
-    }
 }
 
 int SelectedListViewItem(CListViewCtrl list) {
@@ -700,8 +708,6 @@ void SettingsWindow::DestroyForOwner() {
 }
 
 void SettingsWindow::CreateTabs() {
-    m_tabs = GetDlgItem(kTabs);
-
     for (const PageDefinition &definition : kPageDefinitions) {
         TCITEMW item{};
         item.mask = TCIF_TEXT;
@@ -807,18 +813,20 @@ bool SettingsWindow::CreatePageWindows() {
     }
     m_ignoreTabs = ignoreTabWindow;
 
+    for (size_t page = 0; page < kIgnorePageDefinitions.size(); ++page) {
+        if (m_ignorePages[page]->CreatePage(m_ignoreTabs.m_hWnd, *this) == nullptr) {
+            return false;
+        }
+    }
+
+    ApplyDialogFont(m_hWnd, m_font);
+
     for (const IgnorePageDefinition &definition : kIgnorePageDefinitions) {
         TCITEMW item{};
         item.mask = TCIF_TEXT;
         const std::wstring title = Localization::Text(definition.title_resource);
         item.pszText = const_cast<wchar_t *>(title.c_str());
         m_ignoreTabs.InsertItem(m_ignoreTabs.GetItemCount(), &item);
-    }
-
-    for (size_t page = 0; page < kIgnorePageDefinitions.size(); ++page) {
-        if (m_ignorePages[page]->CreatePage(m_ignoreTabs.m_hWnd, *this) == nullptr) {
-            return false;
-        }
     }
 
     ConfigureIgnoreList();
@@ -870,7 +878,7 @@ int SettingsWindow::LayoutPageContent(int page, int width, int height, int offse
     const int dpi = ::GetDpiForWindow(host);
     auto dip = [dpi](int value) { return MulDiv(value, dpi, 96); };
     CClientDC dc(host);
-    const auto previous = dc.SelectFont(host.GetFont());
+    const auto previous = dc.SelectFont(m_font.IsNull() ? host.GetFont() : m_font.m_hFont);
     TEXTMETRIC tm{};
     dc.GetTextMetrics(&tm);
     const int row = std::max(dip(22), int(tm.tmHeight) + dip(6));
@@ -1651,11 +1659,12 @@ LRESULT SettingsWindow::OnInitDialog(UINT, WPARAM, LPARAM, BOOL &handled) {
         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED
     );
 
-    CreateTabs();
+    m_tabs = GetDlgItem(kTabs);
     if (!CreatePageWindows()) {
         handled = FALSE;
         return FALSE;
     }
+    CreateTabs();
     LocalizeControls();
     BindControls();
     LoadControlsFromSettings();
@@ -1688,7 +1697,7 @@ LRESULT SettingsWindow::OnDpiChanged(UINT, WPARAM, LPARAM lParam, BOOL &handled)
                      SWP_NOZORDER | SWP_NOACTIVATE);
     }
 
-    // Let the dialog manager update fonts before measuring the new layout.
+    // Let native controls process the DPI change before applying our font and measuring.
     PostMessage(kDpiLayoutMessage);
     handled = FALSE;
     return 0;
@@ -1697,6 +1706,7 @@ LRESULT SettingsWindow::OnDpiChanged(UINT, WPARAM, LPARAM lParam, BOOL &handled)
 LRESULT SettingsWindow::OnDpiLayout(UINT, WPARAM, LPARAM, BOOL &handled) {
     handled = TRUE;
     if (!m_ignoreTabs.m_hWnd) return 0;
+    ApplyDialogFont(m_hWnd, m_font);
     ConfigureIgnoreList();
     ConfigurePinsList();
     if (m_currentPage == kPageIgnore) {

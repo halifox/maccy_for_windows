@@ -79,6 +79,7 @@ private:
     std::wstring m_originalContent;
     bool m_contentModified = false;
     bool m_textEditable = false;
+    CFont m_font;
     CComboBox m_keyCombo;
     CEdit m_titleEdit;
     CEdit m_contentEdit;
@@ -107,6 +108,7 @@ private:
     std::wstring m_value;
     std::wstring m_description;
     int m_ignorePage;
+    CFont m_font;
     CEdit m_valueEdit;
     CStatic m_descriptionLabel;
 };
@@ -531,6 +533,7 @@ private:
     bool m_destroying = false;
     bool m_updateCheckBusy = false;
     UniqueIcon m_windowIcon;
+    CFont m_font;
 
     AppSettings m_settings{};
     StorageWorker::IgnoreLists m_ignoredLists;

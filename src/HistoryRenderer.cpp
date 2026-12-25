@@ -102,11 +102,11 @@ bool HistoryRenderer::UpdateFonts(UINT dpi) {
     CFont boldFont;
     CFont italicFont;
     CFont underlineFont;
-    normalFont.Attach(UiFont::CreateSegoeUi(dpi, UiFont::kBodyPointSize));
-    smallFont.Attach(UiFont::CreateSegoeUi(dpi, UiFont::kSmallPointSize));
-    boldFont.Attach(UiFont::CreateSegoeUi(dpi, UiFont::kBodyPointSize, FW_BOLD));
-    italicFont.Attach(UiFont::CreateSegoeUi(dpi, UiFont::kBodyPointSize, FW_NORMAL, TRUE));
-    underlineFont.Attach(UiFont::CreateSegoeUi(dpi, UiFont::kBodyPointSize, FW_NORMAL, FALSE, TRUE));
+    normalFont.Attach(UiFont::Create(dpi, UiFont::kBodyPointSize));
+    smallFont.Attach(UiFont::Create(dpi, UiFont::kSmallPointSize));
+    boldFont.Attach(UiFont::Create(dpi, UiFont::kBodyPointSize, FW_BOLD));
+    italicFont.Attach(UiFont::Create(dpi, UiFont::kBodyPointSize, FW_NORMAL, TRUE));
+    underlineFont.Attach(UiFont::Create(dpi, UiFont::kBodyPointSize, FW_NORMAL, FALSE, TRUE));
     if (normalFont.IsNull() || smallFont.IsNull() || boldFont.IsNull() ||
         italicFont.IsNull() || underlineFont.IsNull()) {
         return false;

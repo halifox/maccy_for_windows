@@ -28,8 +28,8 @@
 ## 界面预览
 
 <div align="center">
-  <img src="screenshot/screenshot_3.png" width="60%" />
-  <img src="screenshot/screenshot_5.png" width="60%" />
+  <img src="screenshot/screenshot_3.png" alt="Maccy 剪贴板历史、颜色色块和快捷键速查预览" width="60%" />
+  <img src="screenshot/screenshot_5.png" alt="Maccy 偏好设置中的外观、预览、系统托盘和搜索选项" width="60%" />
 </div>
 
 ## 最新版本的性能测试报告
@@ -110,7 +110,7 @@ cmake -P cmake/package-x64.cmake
 
 ## 许可证和第三方内容
 
-项目源码采用 [MIT 许可证](LICENSE)。Maccy 图标和视觉资源遵循[原项目的 MIT 许可证](THIRD_PARTY_NOTICES/Maccy-LICENSE.txt)。WTL 和 SQLite 的版权及许可文本随安装包分发。Maccy 名称和 Logo 归相应权利人所有，许可范围不包含商标或品牌授权。[第三方内容说明](THIRD_PARTY_NOTICES/README.md)
+项目源码采用 [MIT 许可证](LICENSE)。Maccy 图标和视觉资源遵循原项目的 MIT 许可证。WTL 和 SQLite 的版权及许可文本随安装包分发。Maccy 名称和 Logo 归相应权利人所有，许可范围不包含商标或品牌授权。[第三方内容说明](THIRD_PARTY_NOTICES.md)
 
 ## 参与贡献
 
