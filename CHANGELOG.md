@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.5.0](https://github.com/halifox/maccy_for_windows/compare/v1.4.5...v1.5.0) (2026-12-25)
+
+
+### Features
+
+* **settings:** make preferences resizable and adapt layouts to DPI and available space ([2bbf87f](https://github.com/halifox/maccy_for_windows/commit/2bbf87f589fcf5f8cde680de49649d6364659d3e))
+* **settings:** make preferences resizable and adapt layouts to DPI and available space ([44ede4e](https://github.com/halifox/maccy_for_windows/commit/44ede4efe33d1f8562951a7a2ffae46324a7c24c))
+
 ## [1.4.5](https://github.com/halifox/maccy_for_windows/compare/v1.4.4...v1.4.5) (2026-12-25)
 
 
