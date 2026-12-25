@@ -24,6 +24,7 @@ struct UpdateCheckResult {
 };
 
 bool IsNewerSemanticVersion(std::wstring_view current, std::wstring_view candidate);
+UpdateCheckResult EvaluateUpdateResponse(UpdateCheckMode mode, unsigned status, std::string_view body);
 
 class UpdateChecker {
 public:

@@ -98,8 +98,12 @@ public:
 
 private:
     using Job = std::function<void(Database &, std::stop_token)>;
+    struct QueuedJob {
+        Job run;
+        std::size_t snapshot_bytes;
+    };
 
-    void Enqueue(Job job);
+    void Enqueue(Job job, std::size_t snapshot_bytes = 0);
     void ThreadMain(std::stop_token stop_token, std::promise<void> ready);
     void PostUi(std::function<void()> callback);
 
@@ -127,7 +131,10 @@ private:
     std::jthread m_thread;
     std::mutex m_jobMutex;
     std::condition_variable m_jobCondition;
-    std::deque<Job> m_jobs;
+    std::condition_variable m_snapshotCondition;
+    std::deque<QueuedJob> m_jobs;
+    std::size_t m_snapshotBytes = 0; // Includes the job currently writing its snapshot.
+    bool m_releaseWhenIdle = false; // Accessed only by the storage thread.
     bool m_started = false;
     std::atomic<bool> m_stopping{false};
 

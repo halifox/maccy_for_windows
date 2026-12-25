@@ -1,15 +1,13 @@
 #include "Localization.h"
 
-#include <boost/locale.hpp>
-
-#include <locale>
+#include <limits>
 #include <mutex>
 #include <string>
+#include <utility>
 
 namespace {
 
 bool g_chinese = false;
-std::locale g_locale = std::locale::classic();
 std::once_flag g_initialize_once;
 
 LANGID ResourceLanguage() noexcept {
@@ -19,18 +17,7 @@ LANGID ResourceLanguage() noexcept {
 }
 
 void InitializeLocale() noexcept {
-    try {
-        boost::locale::generator generator;
-        g_locale = generator("");
-        const auto &info = std::use_facet<boost::locale::info>(g_locale);
-        g_chinese = info.language() == "zh";
-    } catch (...) {
-        const LANGID user_language = ::GetUserDefaultUILanguage();
-        g_chinese = PRIMARYLANGID(user_language) == LANG_CHINESE;
-        g_locale = std::locale::classic();
-    }
-
-    ::SetThreadUILanguage(ResourceLanguage());
+    g_chinese = PRIMARYLANGID(::GetUserDefaultLangID()) == LANG_CHINESE;
 }
 
 void EnsureInitialized() noexcept {
@@ -51,17 +38,12 @@ bool IsChinese() noexcept {
     return g_chinese;
 }
 
-std::wstring FromUtf8(std::string_view value) {
+std::optional<std::wstring> TryFromUtf8(std::string_view value) {
     if (value.empty()) {
-        return {};
+        return std::wstring{};
     }
-
-    EnsureInitialized();
-    try {
-        return boost::locale::conv::utf_to_utf<wchar_t>(std::string(value));
-    } catch (const boost::locale::conv::conversion_error &) {
-        // Keep the Win32 conversion as a last-resort fallback for malformed
-        // server data so an update error can still be displayed.
+    if (value.size() > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+        return std::nullopt;
     }
 
     const int length = ::MultiByteToWideChar(
@@ -73,7 +55,7 @@ std::wstring FromUtf8(std::string_view value) {
         0
     );
     if (length <= 0) {
-        return std::wstring(value.begin(), value.end());
+        return std::nullopt;
     }
     std::wstring result(static_cast<size_t>(length), L'\0');
     if (::MultiByteToWideChar(
@@ -84,9 +66,16 @@ std::wstring FromUtf8(std::string_view value) {
             result.data(),
             length
         ) != length) {
-        return std::wstring(value.begin(), value.end());
+        return std::nullopt;
     }
     return result;
+}
+
+std::wstring FromUtf8(std::string_view value) {
+    if (auto result = TryFromUtf8(value)) {
+        return std::move(*result);
+    }
+    return std::wstring(value.begin(), value.end());
 }
 
 std::wstring Text(UINT resource_id) {

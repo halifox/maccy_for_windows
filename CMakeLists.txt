@@ -19,8 +19,6 @@ if(NOT WIN32)
 endif()
 
 find_package(unofficial-sqlite3 CONFIG REQUIRED)
-find_package(Boost CONFIG REQUIRED COMPONENTS json locale system)
-find_package(OpenSSL REQUIRED)
 find_path(WTL_INCLUDE_DIR NAMES atlapp.h REQUIRED)
 
 set(CMAKE_CXX_STANDARD 20)
@@ -146,22 +144,17 @@ target_include_directories(maccy PRIVATE
 
 target_link_libraries(maccy PRIVATE
         unofficial::sqlite3::sqlite3
-        Boost::json
-        Boost::locale
-        Boost::system
-        OpenSSL::SSL
-        OpenSSL::Crypto
+        winhttp
+        windowsapp
         user32
         imm32
         gdi32
         shell32
         advapi32
-        crypt32
         comdlg32
         comctl32
         dwmapi
         shcore
-        ws2_32
         windowscodecs
         ole32
 )
@@ -190,13 +183,9 @@ target_include_directories(maccy_update_checker_tests PRIVATE
 )
 target_compile_definitions(maccy_update_checker_tests PRIVATE UNICODE _UNICODE)
 target_link_libraries(maccy_update_checker_tests PRIVATE
-        Boost::json
-        Boost::locale
-        Boost::system
-        OpenSSL::SSL
-        OpenSSL::Crypto
-        crypt32
-        ws2_32
+        user32
+        winhttp
+        windowsapp
 )
 if(MSVC)
     target_compile_options(maccy_update_checker_tests PRIVATE /utf-8)
@@ -236,7 +225,7 @@ target_include_directories(maccy_file_history_tests PRIVATE
         "${MACCY_GENERATED_DIR}" "${MACCY_SOURCE_DIR}" "${WTL_INCLUDE_DIR}")
 target_compile_definitions(maccy_file_history_tests PRIVATE UNICODE _UNICODE)
 target_link_libraries(maccy_file_history_tests PRIVATE
-        unofficial::sqlite3::sqlite3 Boost::locale user32 gdi32 shell32 windowscodecs ole32)
+        unofficial::sqlite3::sqlite3 user32 gdi32 shell32 windowscodecs ole32)
 if(MSVC)
     target_compile_options(maccy_file_history_tests PRIVATE /utf-8)
 endif()
@@ -266,7 +255,7 @@ install(FILES
 )
 
 set(MACCY_VCPKG_SHARE_DIR "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/share")
-foreach(MACCY_VCPKG_LICENSE_PORT IN ITEMS boost-beast boost-json boost-locale boost-system openssl sqlite3 wtl)
+foreach(MACCY_VCPKG_LICENSE_PORT IN ITEMS sqlite3 wtl)
     install(FILES "${MACCY_VCPKG_SHARE_DIR}/${MACCY_VCPKG_LICENSE_PORT}/copyright"
             DESTINATION "licenses/${MACCY_VCPKG_LICENSE_PORT}")
 endforeach()
@@ -308,9 +297,14 @@ if(MSVC)
         get_filename_component(MACCY_MSVC_RUNTIME_VERSION "${MACCY_MSVC_RUNTIME_VERSION_DIR}" NAME)
         get_filename_component(MACCY_MSVC_TOOLSET_VERSION "${MACCY_MSVC_TOOLSET_DIR}" NAME)
         if(MACCY_MSVC_RUNTIME_VERSION VERSION_LESS MACCY_MSVC_TOOLSET_VERSION)
-            message(FATAL_ERROR
+            set(MACCY_MSVC_RUNTIME_PROBLEM
                 "Selected MSVC runtime ${MACCY_MSVC_RUNTIME_VERSION} is older than compiler toolset ${MACCY_MSVC_TOOLSET_VERSION}.")
+            set(MACCY_MSVC_RUNTIME_DIR "")
         endif()
+    else()
+        set(MACCY_MSVC_RUNTIME_PROBLEM "MSVC runtime redistributable DLLs were not found.")
+    endif()
+    if(MACCY_MSVC_RUNTIME_DIR)
         message(STATUS "Bundling MSVC runtime ${MACCY_MSVC_RUNTIME_VERSION} from ${MACCY_MSVC_RUNTIME_DIR}")
         file(GLOB MACCY_MSVC_RUNTIME_FILES LIST_DIRECTORIES false
              "${MACCY_MSVC_RUNTIME_DIR}/concrt140*.dll"
@@ -321,9 +315,9 @@ if(MSVC)
         )
     else()
         if(MACCY_REQUIRE_BUNDLED_MSVC_RUNTIME)
-            message(FATAL_ERROR "MSVC runtime redistributable DLLs were not found; refusing to create a self-contained package.")
+            message(FATAL_ERROR "${MACCY_MSVC_RUNTIME_PROBLEM} Refusing to create a self-contained package.")
         else()
-            message(WARNING "MSVC runtime redistributable DLLs were not found; the package will require the Visual C++ runtime on the target machine.")
+            message(WARNING "${MACCY_MSVC_RUNTIME_PROBLEM} Skipping runtime bundling. The target machine needs a compatible Visual C++ runtime.")
         endif()
     endif()
 endif()

@@ -9,6 +9,7 @@
 #include <objbase.h>
 
 #include <stdexcept>
+#include <system_error>
 #include <utility>
 
 namespace {
@@ -58,29 +59,16 @@ void PreviewWorker::Start(HWND ui_window) {
     if (ui_window == nullptr) {
         throw std::invalid_argument("Preview worker UI window is null");
     }
-    if (m_thread.joinable()) {
+    std::lock_guard lock(m_requestMutex);
+    if (m_started) {
         return;
     }
-    {
-        std::lock_guard lock(m_requestMutex);
-        m_stopping = false;
-        m_latestRequest.reset();
-        m_requestStopSource = std::stop_source{};
-        m_started = true;
-    }
-    m_workerFailed.store(false, std::memory_order_release);
     m_uiWindow.store(ui_window, std::memory_order_release);
-
-    m_thread = std::jthread([this](std::stop_token stop_token) {
-        ThreadMain(stop_token);
-    });
+    m_started = true;
+    m_stopping = false;
 }
 
 void PreviewWorker::Stop() {
-    if (!m_thread.joinable()) {
-        m_uiWindow.store(nullptr, std::memory_order_release);
-        return;
-    }
     {
         std::lock_guard lock(m_requestMutex);
         m_stopping = true;
@@ -88,9 +76,11 @@ void PreviewWorker::Stop() {
         m_requestStopSource.request_stop();
         m_started = false;
     }
-    m_thread.request_stop();
-    m_requestCondition.notify_all();
-    m_thread.join();
+    if (m_thread.joinable()) {
+        m_thread.request_stop();
+        m_requestCondition.notify_all();
+        m_thread.join();
+    }
     m_workerFailed.store(false, std::memory_order_release);
     DrainUiCallbacks();
     m_uiWindow.store(nullptr, std::memory_order_release);
@@ -111,15 +101,25 @@ bool PreviewWorker::Request(
     UINT maximum_height,
     ResultCallback callback
 ) {
-    if (item_id <= 0 || !callback || !m_thread.joinable() ||
-        m_workerFailed.load(std::memory_order_acquire)) {
+    if (item_id <= 0 || !callback) {
         return false;
     }
     std::optional<RequestData> superseded;
     {
         std::lock_guard lock(m_requestMutex);
-        if (m_stopping || !m_started) {
+        if (!m_started || m_workerFailed.load(std::memory_order_acquire) ||
+            m_uiWindow.load(std::memory_order_acquire) == nullptr) {
             return false;
+        }
+        if (!m_thread.joinable()) {
+            try {
+                m_thread = std::jthread([this](std::stop_token stop_token) {
+                    ThreadMain(stop_token);
+                });
+            } catch (const std::system_error &) {
+                ::OutputDebugStringA("Unable to start preview worker thread\n");
+                return false;
+            }
         }
         m_requestStopSource.request_stop();
         m_requestStopSource = std::stop_source{};
@@ -169,16 +169,21 @@ void PreviewWorker::ThreadMain(std::stop_token stop_token) {
         }
         com_initialized = SUCCEEDED(com_result);
 
-        Database database(m_path);
+        Database database(m_path, Database::OpenMode::ReadOnly);
 
         while (!stop_token.stop_requested()) {
             RequestData request;
             {
                 std::unique_lock lock(m_requestMutex);
-                m_requestCondition.wait(lock, [&] {
-                    return stop_token.stop_requested() || m_latestRequest.has_value();
-                });
-                if (stop_token.stop_requested()) {
+                if (!m_stopping && !m_latestRequest.has_value()) {
+                    lock.unlock();
+                    database.ReleaseMemory();
+                    lock.lock();
+                    m_requestCondition.wait(lock, [&] {
+                        return m_stopping || m_latestRequest.has_value();
+                    });
+                }
+                if (m_stopping) {
                     break;
                 }
                 request = std::move(*m_latestRequest);
@@ -264,7 +269,13 @@ void PreviewWorker::ProcessRequest(
         if (bitmap.has_value()) {
             result->bitmap = std::move(*bitmap);
         }
-        result->item = std::move(*item);
+        ClipboardItem &display_item = result->item.emplace();
+        display_item.id = item->id;
+        display_item.application = std::move(item->application);
+        display_item.first_copied_at = item->first_copied_at;
+        display_item.copied_at = item->copied_at;
+        display_item.copy_count = item->copy_count;
+        display_item.pinned = item->pinned;
         result->displayed = true;
     } catch (const std::exception &error) {
         result->error = error.what();

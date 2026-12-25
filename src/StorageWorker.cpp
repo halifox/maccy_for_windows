@@ -1,9 +1,29 @@
 #include "StorageWorker.h"
 
 #include "Constants.h"
+#include "Localization.h"
+#include "resource.h"
 
+#include <algorithm>
+#include <chrono>
 #include <utility>
 #include <stdexcept>
+
+namespace {
+constexpr std::size_t kSnapshotBudget = 32 * 1024 * 1024;
+constexpr std::size_t kLargePayloadBytes = 4 * 1024 * 1024;
+
+bool HasLargePayload(const ClipboardItem &item) {
+    std::size_t bytes = 0;
+    for (const auto &format : item.data) {
+        bytes += format.bytes.size();
+        if (bytes >= kLargePayloadBytes) {
+            return true;
+        }
+    }
+    return false;
+}
+}
 
 StorageWorker::StorageWorker(std::filesystem::path path)
     : m_path(std::move(path)) {}
@@ -45,12 +65,14 @@ void StorageWorker::Stop() {
     }
     m_thread.request_stop();
     m_jobCondition.notify_all();
+    m_snapshotCondition.notify_all();
     if (m_thread.joinable()) {
         m_thread.join();
     }
     {
         std::lock_guard lock(m_jobMutex);
         m_jobs.clear();
+        m_snapshotBytes = 0;
         m_started = false;
     }
     DrainUiCallbacks();
@@ -77,13 +99,21 @@ void StorageWorker::DrainUiCallbacks() {
     }
 }
 
-void StorageWorker::Enqueue(Job job) {
+void StorageWorker::Enqueue(Job job, std::size_t snapshot_bytes) {
     {
-        std::lock_guard lock(m_jobMutex);
+        std::unique_lock lock(m_jobMutex);
+        if (snapshot_bytes != 0 && m_started) {
+            m_snapshotCondition.wait_for(lock, std::chrono::milliseconds(5), [&] {
+                // A single oversized snapshot can proceed once previous captures finish.
+                return m_stopping || m_snapshotBytes <=
+                    kSnapshotBudget - (std::min)(snapshot_bytes, kSnapshotBudget);
+            });
+        }
         if (!m_started || m_stopping) {
             throw std::runtime_error("Storage worker is not available");
         }
-        m_jobs.push_back(std::move(job));
+        m_jobs.push_back({std::move(job), snapshot_bytes});
+        m_snapshotBytes += snapshot_bytes;
     }
     m_jobCondition.notify_one();
 }
@@ -93,21 +123,39 @@ void StorageWorker::ThreadMain(std::stop_token stop_token, std::promise<void> re
         Database database(m_path);
         ready.set_value();
 
+        m_releaseWhenIdle = false;
         while (!stop_token.stop_requested()) {
-            Job job;
+            QueuedJob job;
             {
                 std::unique_lock lock(m_jobMutex);
-                m_jobCondition.wait(lock, [&] {
+                const auto ready_to_run = [&] {
                     return stop_token.stop_requested() || !m_jobs.empty();
-                });
+                };
+                if (m_releaseWhenIdle) {
+                    if (!m_jobCondition.wait_for(lock, std::chrono::seconds(3), ready_to_run)) {
+                        m_releaseWhenIdle = false;
+                        lock.unlock();
+                        database.ReleaseMemory();
+                        continue;
+                    }
+                } else {
+                    m_jobCondition.wait(lock, ready_to_run);
+                }
                 if (stop_token.stop_requested()) {
                     break;
                 }
                 job = std::move(m_jobs.front());
                 m_jobs.pop_front();
             }
-            if (job) {
-                job(database, stop_token);
+            job.run(database, stop_token);
+            if (job.snapshot_bytes != 0) {
+                job.run = {}; // Destroy the capture before reporting its memory as available.
+                {
+                    std::lock_guard lock(m_jobMutex);
+                    m_snapshotBytes -= job.snapshot_bytes;
+                }
+                m_snapshotCondition.notify_all();
+                m_releaseWhenIdle |= job.snapshot_bytes >= kLargePayloadBytes;
             }
         }
     } catch (...) {
@@ -203,6 +251,13 @@ void StorageWorker::SaveClipboardAsync(
     int max_unpinned,
     Completion callback
 ) {
+    std::size_t snapshot_bytes = sizeof(ClipboardSnapshot) +
+        (capture.fingerprint.capacity() + capture.title.capacity() + capture.preview.capacity() +
+         capture.application.capacity()) * sizeof(wchar_t) +
+        capture.data.capacity() * sizeof(ClipboardFormatData);
+    for (const auto &format : capture.data) {
+        snapshot_bytes += format.name.capacity() * sizeof(wchar_t) + format.bytes.capacity();
+    }
     Enqueue([this, capture = std::move(capture), max_unpinned, callback = std::move(callback)](
         Database &database,
         std::stop_token stop_token
@@ -224,7 +279,7 @@ void StorageWorker::SaveClipboardAsync(
                 if (callback) callback(false, "Unable to save clipboard history");
             });
         }
-    });
+    }, snapshot_bytes);
 }
 
 void StorageWorker::SearchHistoryAsync(
@@ -244,6 +299,7 @@ void StorageWorker::SearchHistoryAsync(
     }
 
     Enqueue([this, query = std::move(query), search_mode, sort_by, pins_at_bottom,
+             image_placeholder = Localization::Text(IDS_CONTENT_IMAGE),
              generation, callback = std::move(callback), request_stop](
         Database &database,
         std::stop_token worker_stop
@@ -255,12 +311,15 @@ void StorageWorker::SearchHistoryAsync(
             return;
         }
         try {
+            // Nonempty searches can scan full search documents or the FTS index.
+            m_releaseWhenIdle |= !query.empty();
             auto items = database.SearchHistory(
                 query,
                 search_mode,
                 sort_by,
                 pins_at_bottom,
-                cancelled
+                cancelled,
+                std::wstring_view(image_placeholder)
             );
             if (cancelled()) {
                 return;
@@ -290,6 +349,7 @@ void StorageWorker::GetItemAsync(sqlite3_int64 id, PayloadMode mode, ItemCallbac
         }
         try {
             auto item = database.GetItem(id, mode);
+            m_releaseWhenIdle |= item && HasLargePayload(*item);
             PostUi([callback = std::move(callback), item = std::move(item)]() mutable {
                 if (callback) callback(std::move(item), {});
             });
@@ -306,8 +366,10 @@ void StorageWorker::GetItemAsync(sqlite3_int64 id, PayloadMode mode, ItemCallbac
 }
 
 std::optional<ClipboardItem> StorageWorker::GetItem(sqlite3_int64 id, PayloadMode mode) {
-    return Invoke([id, mode](Database &database) {
-        return database.GetItem(id, mode);
+    return Invoke([this, id, mode](Database &database) {
+        auto item = database.GetItem(id, mode);
+        m_releaseWhenIdle |= item && HasLargePayload(*item);
+        return item;
     });
 }
 

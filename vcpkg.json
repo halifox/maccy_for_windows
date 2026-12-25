@@ -9,10 +9,6 @@
         "fts5"
       ]
     },
-    "boost-beast",
-    "boost-json",
-    "boost-locale",
-    "openssl",
     "wtl"
   ]
 }

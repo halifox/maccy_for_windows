@@ -59,6 +59,7 @@ private:
     std::condition_variable m_jobCondition;
     std::deque<Job> m_jobs;
     bool m_stopping = false;
+    bool m_started = false;
     std::atomic<bool> m_comAvailable{true};
 
     std::atomic<HWND> m_uiWindow{nullptr};
