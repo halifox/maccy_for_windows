@@ -12,7 +12,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-lightgrey)](LICENSE)
 [![No telemetry](https://img.shields.io/badge/telemetry-none-brightgreen)](#数据隐私和删除)
 
-[功能](#功能概览) · [安装](#安装) · [构建](#从源码构建) · [数据与隐私](#数据隐私和删除)
+[功能](#功能概览) · [技术选型与性能](#技术选型与性能实测) · [安装](#安装) · [构建](#从源码构建) · [数据与隐私](#数据隐私和删除)
 
 </div>
 
@@ -53,7 +53,29 @@
 - Maccy 使用 macOS Pasteboard 和 SwiftData；本项目使用 Windows 原生剪贴板格式和 SQLite BLOB。
 - 本项目不包含 Universal Clipboard、iCloud 或 macOS App Intents 等 macOS 集成。
 
-## 内存测试
+## 技术选型与性能实测
+
+### 为什么使用 C++ + WTL + GDI
+
+Maccy for Windows 大部分时间驻留在系统托盘，通过全局热键唤起。项目优先考虑后台内存、弹窗响应，以及与 Windows 剪贴板、输入法和窗口焦点的集成。C++ 和 WTL 用于管理原生窗口、消息和控件，GDI 用于绘制历史列表的文字、图片和搜索高亮。滚动时，程序复用仍可见的像素，只重绘新露出的区域。
+
+项目用 Rust + Slint 和 Rust + GPUI 做了两个原型来评估更换 GUI 技术栈的收益。100 和 200 条图文记录时，现有 WTL 版本的窗口内存最低。1,000 条时，Slint 原型的私有内存约低 31%，滚动动画也更连续。GPUI 原型可以正常滚动，窗口空闲时的私有内存约为 76 MiB。结合常用历史规模和 Windows 原生交互需求，项目继续采用 C++ + WTL + GDI。大量图片场景优先改进缩略图加载，目前 WTL 会为匹配结果中的每张图片保留缩略图。
+
+### 三种实现的窗口内存
+
+下表记录窗口打开并空闲时的 **Private Bytes / Working Set**。前者是进程私有提交量，后者是包含共享页的驻留内存。
+
+| 图文记录 | C++ + WTL + GDI | Rust + Slint（软件渲染） | Rust + GPUI（DirectX 11） |
+| ---: | ---: | ---: | ---: |
+| 100 条 | **4.6 / 22.5 MiB** | 8.5 / 28.9 MiB | 76.1 / 56.2 MiB |
+| 200 条 | **5.4 / 23.3 MiB** | 8.5 / 28.9 MiB | 76.2 / 56.3 MiB |
+| 1,000 条 | 12.6 / 30.3 MiB | **8.7 / 29.1 MiB** | 76.2 / 56.3 MiB |
+
+数据来自同一台 Windows 11 机器上的两组 x64 Release 对照实验，每档运行三次，表中取中位数。测试数据为 75% 短文本和 25% 图片。WTL 版本从 SQLite 读取历史并通过 WIC 解码图片，两个 Rust 原型使用内存模型和按需生成的图片。两组实验的滚轮输入和采样方式有所不同，滚动数据可在各自报告中查看。 [C++/WTL 与 Slint 实测](docs/performance-wtl-slint.md) · [GPUI 与 Slint 实测](docs/performance-gpui-slint.md)
+
+### 历史后台内存测试
+
+下表保留早期 Windows 版本的后台内存记录。原测试未注明内存计数器，采样状态与上面的窗口空闲测试不同。
 
 |    历史记录 | 内容                 |   后台内存占用 |
 |--------:|--------------------|---------:|
