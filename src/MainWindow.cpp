@@ -230,7 +230,58 @@ MainWindow::MainWindow(
 }
 
 MainWindow::~MainWindow() {
+    Shutdown();
+}
+
+bool MainWindow::Initialize() {
+    if (m_exiting || m_initialized) {
+        return !m_exiting;
+    }
+    const HWND background = m_backgroundWindow.Create(nullptr, CWindow::rcDefault,
+        nullptr, WS_POPUP, WS_EX_TOOLWINDOW);
+    if (background == nullptr) {
+        m_initializationError = Localization::Text(IDS_INIT_WINDOW_ERROR) +
+            std::to_wstring(::GetLastError());
+        return false;
+    }
+    m_pasteController.SetOwner(background);
+    m_applicationController.AttachWindow(background);
+    if (!m_applicationController.InitializeClipboard(background, m_ignoredLists)) {
+        m_initializationError = Localization::Text(IDS_MAIN_INIT_CLIPBOARD_ERROR);
+        Shutdown();
+        return false;
+    }
+    m_keyboardHandler.SetHotkeyWindow(background);
+    if (!m_isolated && !m_keyboardHandler.InstallOpenHotkeyHook(AppConstants::HotKey::kOpenPopup)) {
+        ::MessageBoxW(background,
+            Localization::Text(IDS_MAIN_HOTKEY_HOOK_ERROR).c_str(),
+            Localization::Text(IDS_MAIN_INIT_CONTROL_ERROR).c_str(), MB_OK | MB_ICONWARNING);
+    }
+    if (!m_isolated && m_settings.check_for_updates) {
+        StartUpdateCheck(UpdateCheckMode::Automatic);
+    }
+    m_initialized = true;
+    return true;
+}
+
+void MainWindow::Shutdown() {
+    m_exiting = true;
+    if (m_trayMenuShowing) {
+        ::EndMenu();
+    }
+    RemoveTrayIcon();
+    if (m_settingsWindow != nullptr) {
+        m_settingsWindow->DestroyForOwner();
+    }
+    m_keyboardHandler.Shutdown();
     m_applicationController.Shutdown();
+    if (m_hWnd != nullptr && !m_creatingDialog) {
+        DestroyWindow();
+    }
+    if (m_backgroundWindow.m_hWnd != nullptr) {
+        m_backgroundWindow.DestroyWindow();
+    }
+    m_initialized = false;
 }
 
 void MainWindow::DrawSearchCue(CDC dc) const {
@@ -681,7 +732,7 @@ void MainWindow::RequestFooterUpdateForKeyMessage(UINT message, WPARAM key) {
 
 bool MainWindow::IsOurWindow(HWND window) const {
     if (window == nullptr) return false;
-    return window == m_hWnd || window == m_search.m_hWnd ||
+    return window == m_hWnd || window == m_backgroundWindow.m_hWnd || window == m_search.m_hWnd ||
         window == m_historyListControls.HistoryListWindow().m_hWnd ||
         ::IsChild(m_hWnd, window) ||
         (m_previewWindow.m_hWnd != nullptr &&
@@ -1733,12 +1784,16 @@ void MainWindow::DeleteSelectedItem() {
 }
 
 void MainWindow::ClearHistory(bool all) {
+    if (m_exiting || m_modalShowing) {
+        return;
+    }
+    const HWND owner = DialogOwner();
     const bool suppress = m_suppressClearAlert;
     bool remember = false;
     if (!suppress) {
         m_modalShowing = true;
         TASKDIALOGCONFIG config{sizeof(config)};
-        config.hwndParent = m_hWnd;
+        config.hwndParent = owner;
         config.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW;
         config.dwCommonButtons = TDCBF_YES_BUTTON | TDCBF_NO_BUTTON;
         config.nDefaultButton = IDNO;
@@ -1759,11 +1814,11 @@ void MainWindow::ClearHistory(bool all) {
         int button = IDNO; BOOL checked = FALSE;
         const HRESULT result = TaskDialogIndirect(&config, &button, nullptr, &checked);
         if (FAILED(result)) {
-            button = MessageBoxW(config.pszMainInstruction, config.pszWindowTitle,
+            button = ::MessageBoxW(owner, config.pszMainInstruction, config.pszWindowTitle,
                 MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING);
         }
         m_modalShowing = false;
-        if (button != IDYES) return;
+        if (m_exiting || button != IDYES) return;
         remember = checked != FALSE;
         if (remember) {
             m_suppressClearAlert = true;
@@ -1785,7 +1840,7 @@ void MainWindow::ClearHistory(bool all) {
     } catch (const std::exception &error) {
         if (remember) m_suppressClearAlert = false;
         ShowRuntimeError(
-            m_hWnd,
+            owner,
             error.what(),
             IDS_MAIN_CLEAR_ERROR_TITLE,
             IDS_MAIN_CLEAR_ERROR
@@ -1794,7 +1849,7 @@ void MainWindow::ClearHistory(bool all) {
     } catch (...) {
         if (remember) m_suppressClearAlert = false;
         ShowRuntimeError(
-            m_hWnd,
+            owner,
             {},
             IDS_MAIN_CLEAR_ERROR_TITLE,
             IDS_MAIN_CLEAR_ERROR
@@ -1804,13 +1859,15 @@ void MainWindow::ClearHistory(bool all) {
     ResetImageThumbnails();
     if (clear_clipboard && !m_applicationController.ClearClipboard()) {
         ShowRuntimeError(
-            m_hWnd,
+            owner,
             {},
             IDS_MAIN_CLEAR_CLIPBOARD_ERROR_TITLE,
             IDS_MAIN_CLEAR_CLIPBOARD_ERROR
         );
     }
-    m_search.SetWindowText(L"");
+    if (m_dialogInitialized) {
+        m_search.SetWindowText(L"");
+    }
     RequestUiUpdate(AppConstants::UiUpdate::kHistory | AppConstants::UiUpdate::kLayout);
 }
 
@@ -1826,11 +1883,14 @@ void MainWindow::OpenAbout() {
 }
 
 void MainWindow::OpenSettings() {
+    if (m_exiting) {
+        return;
+    }
     HideMainWindow();
     if (m_settingsWindow == nullptr) {
         m_settingsWindow = std::make_unique<SettingsWindow>(
             m_storage,
-            m_hWnd,
+            DialogOwner(),
             m_settings,
             m_ignoredLists,
             [this](const AppSettings &settings, std::uint32_t updates) {
@@ -1846,7 +1906,7 @@ void MainWindow::OpenSettings() {
     if (!m_settingsWindow->CreateOrShow()) {
         const std::wstring message = Localization::Text(IDS_MAIN_OPEN_SETTINGS_ERROR);
         const std::wstring title = Localization::Text(IDS_MAIN_SETTINGS);
-        ::MessageBoxW(m_hWnd, message.c_str(), title.c_str(), MB_OK | MB_ICONERROR);
+        ::MessageBoxW(DialogOwner(), message.c_str(), title.c_str(), MB_OK | MB_ICONERROR);
     } else {
         m_settingsWindow->SetUpdateCheckBusy(m_applicationController.IsUpdateChecking());
     }
@@ -1863,10 +1923,13 @@ bool MainWindow::StartUpdateCheck(UpdateCheckMode mode) {
 }
 
 void MainWindow::HandleUpdateCheckResult(const UpdateCheckResult &result) {
+    if (m_exiting) {
+        return;
+    }
     if (m_settingsWindow != nullptr) {
         m_settingsWindow->SetUpdateCheckBusy(false);
     }
-    HWND owner = m_hWnd;
+    HWND owner = DialogOwner();
     if (m_settingsWindow != nullptr && m_settingsWindow->IsOpen()) {
         owner = m_settingsWindow->Window();
     }
@@ -1901,6 +1964,7 @@ void MainWindow::HandleUpdateCheckResult(const UpdateCheckResult &result) {
     );
     const std::wstring title = Localization::Text(IDS_MAIN_UPDATE_CHECK_TITLE);
     if (::MessageBoxW(owner, message.c_str(), title.c_str(), MB_YESNO | MB_ICONINFORMATION) == IDYES &&
+        !m_exiting &&
         !OpenReleasePage(owner, result.release_url)) {
         const std::wstring error = Localization::Text(IDS_MAIN_OPEN_UPDATE_ERROR);
         ::MessageBoxW(
@@ -1913,6 +1977,9 @@ void MainWindow::HandleUpdateCheckResult(const UpdateCheckResult &result) {
 }
 
 void MainWindow::ExitApplication(ExitReason reason) {
+    if (m_exiting) {
+        return;
+    }
     m_exiting = true;
     if (reason == ExitReason::User && m_settings.clear_on_quit) {
         try {
@@ -1925,16 +1992,8 @@ void MainWindow::ExitApplication(ExitReason reason) {
         m_settings.clear_system_clipboard) {
         m_applicationController.ClearClipboard();
     }
-    RemoveTrayIcon();
-    if (m_settingsWindow != nullptr) {
-        m_settingsWindow->DestroyForOwner();
-    }
-    // Drop async UI work, destroy preview HWND, then destroy the owner (H-05 / C-01).
-    if (m_previewWindow.m_hWnd != nullptr && ::IsWindow(m_previewWindow.m_hWnd)) {
-        m_previewWindow.DestroyWindow();
-    }
-    m_applicationController.Shutdown();
-    DestroyWindow();
+    Shutdown();
+    PostQuitMessage(0);
 }
 
 void MainWindow::ExitForInstaller() {
@@ -2032,6 +2091,9 @@ void MainWindow::UpdateTrayIcon() {
 }
 
 void MainWindow::ShowTrayMenu() {
+    if (m_exiting || m_trayMenuShowing) {
+        return;
+    }
     UniqueMenu menu(::CreatePopupMenu());
     if (!menu) {
         return;
@@ -2055,10 +2117,17 @@ void MainWindow::ShowTrayMenu() {
     AppendMenuW(menu.Get(), MF_STRING, kTrayCommandExit, exit_text.c_str());
     POINT cursor{};
     GetCursorPos(&cursor);
-    SetForegroundWindow(m_hWnd);
-    TrackPopupMenu(menu.Get(), TPM_RIGHTBUTTON | TPM_LEFTALIGN, cursor.x, cursor.y, 0, m_hWnd, nullptr);
-    PostMessage(WM_NULL, 0, 0);
+    const HWND owner = m_backgroundWindow.m_hWnd;
+    ::SetForegroundWindow(owner);
+    const UINT command = ::TrackPopupMenu(menu.Get(), TPM_RIGHTBUTTON | TPM_LEFTALIGN | TPM_RETURNCMD,
+        cursor.x, cursor.y, 0, owner, nullptr);
     m_trayMenuShowing = false;
+    if (!m_exiting) {
+        ::PostMessageW(owner, WM_NULL, 0, 0);
+        if (command != 0) {
+            ::SendMessageW(owner, WM_COMMAND, MAKEWPARAM(command, 0), 0);
+        }
+    }
 }
 
 void MainWindow::RemoveTrayIcon() {
@@ -2066,14 +2135,15 @@ void MainWindow::RemoveTrayIcon() {
 }
 
 void MainWindow::RequestUiUpdate(std::uint32_t updateMask) {
-    if (updateMask == 0 || m_hWnd == nullptr || !IsWindow()) {
+    const HWND background = m_backgroundWindow.m_hWnd;
+    if (updateMask == 0 || m_exiting || background == nullptr) {
         return;
     }
     m_pendingUpdates |= updateMask;
     if (m_updateMessagePosted) {
         return;
     }
-    m_updateMessagePosted = PostMessage(AppConstants::kUiUpdateMessage, 0, 0) != FALSE;
+    m_updateMessagePosted = ::PostMessageW(background, AppConstants::kUiUpdateMessage, 0, 0) != FALSE;
 }
 
 void MainWindow::ApplyPendingState() {
@@ -2084,18 +2154,18 @@ void MainWindow::ApplyPendingState() {
         return;
     }
 
-    if ((updates & AppConstants::UiUpdate::kHistory) != 0) {
+    if (m_popupVisible && (updates & AppConstants::UiUpdate::kHistory) != 0) {
         RefreshHistory(m_search.m_hWnd != nullptr ? ReadWindowText(m_search) : m_searchQuery);
     }
     // Rebuilding either history list can change the pinned/history section
     // counts, so its geometry must be recalculated together with the data.
-    if ((updates & (AppConstants::UiUpdate::kHistory | AppConstants::UiUpdate::kLayout)) != 0) {
+    if (m_dialogInitialized && (updates & (AppConstants::UiUpdate::kHistory | AppConstants::UiUpdate::kLayout)) != 0) {
         ApplyHistoryVisibility();
     }
     if ((updates & AppConstants::UiUpdate::kTray) != 0) {
         UpdateTrayIcon();
     }
-    if ((updates & AppConstants::UiUpdate::kFooter) != 0) {
+    if (m_dialogInitialized && (updates & AppConstants::UiUpdate::kFooter) != 0) {
         UpdateFooterControls();
         RedrawFooterButtons();
     }
@@ -2178,7 +2248,8 @@ std::uint32_t MainWindow::ApplySettings(
         updates |= AppConstants::UiUpdate::kTray;
     }
     if (!m_settings.show_search) {
-        const bool searchHadText = !m_searchQuery.empty() || !ReadWindowText(m_search).empty();
+        const bool searchHadText = m_dialogInitialized &&
+            (!m_searchQuery.empty() || !ReadWindowText(m_search).empty());
         if (searchHadText) {
             m_search.SetWindowText(L"");
             m_searchQuery.clear();
@@ -2226,9 +2297,34 @@ void MainWindow::OnSettingsChanged(const AppSettings &settings, std::uint32_t re
     RequestUiUpdate(updates);
 }
 
-// Message handlers
+bool MainWindow::EnsureDialog() {
+    if (m_creatingDialog || m_exiting || !m_initialized) {
+        return false;
+    }
+    if (m_dialogInitialized) {
+        return true;
+    }
+    m_creatingDialog = true;
+    Create(nullptr);
+    if (!m_dialogInitialized || m_exiting) {
+        if (m_hWnd != nullptr) {
+            DestroyWindow();
+        }
+        if (!m_exiting) {
+            const std::wstring message = m_initializationError.empty()
+                ? Localization::Text(IDS_INIT_INCOMPLETE_ERROR) : m_initializationError;
+            const std::wstring title = Localization::Text(IDS_INIT_INSTANCE_TITLE);
+            ::MessageBoxW(m_backgroundWindow.m_hWnd, message.c_str(), title.c_str(), MB_OK | MB_ICONERROR);
+            ExitForInstaller();
+        }
+        m_creatingDialog = false;
+        return false;
+    }
+    m_creatingDialog = false;
+    return true;
+}
+
 bool MainWindow::InitializeHistoryControls() {
-    m_applicationController.AttachWindow(m_hWnd);
     if (!m_historyRenderer.Initialize(CWindow(m_hWnd))) {
         m_initializationError = Localization::Text(IDS_MAIN_INIT_FONT_ERROR);
         return false;
@@ -2244,16 +2340,10 @@ bool MainWindow::InitializeHistoryControls() {
         if (m_initializationError.empty()) {
             m_initializationError = Localization::Text(IDS_MAIN_INIT_CONTROL_ERROR);
         }
-        m_applicationController.Shutdown();
         return false;
     }
 
     m_pasteController.SetOwner(m_hWnd);
-    if (!m_applicationController.InitializeClipboard(m_hWnd, m_ignoredLists)) {
-        m_initializationError = Localization::Text(IDS_MAIN_INIT_CLIPBOARD_ERROR);
-        m_applicationController.Shutdown();
-        return false;
-    }
 
     m_keyboardHandler.Initialize(
         m_hWnd,
@@ -2282,31 +2372,17 @@ bool MainWindow::InitializeHistoryControls() {
         .hide_window = [this]() { DismissPopup(); },
     });
 
-    if (!m_isolated) {
-        if (!m_keyboardHandler.InstallOpenHotkeyHook(AppConstants::HotKey::kOpenPopup)) {
-            ::MessageBoxW(
-                m_hWnd,
-                Localization::Text(IDS_MAIN_HOTKEY_HOOK_ERROR).c_str(),
-                Localization::Text(IDS_MAIN_INIT_CONTROL_ERROR).c_str(),
-                MB_OK | MB_ICONWARNING
-            );
-        }
+    if (m_exiting) {
+        return false;
     }
-    RequestUiUpdate(AppConstants::UiUpdate::kHistory | AppConstants::UiUpdate::kLayout |
-                    AppConstants::UiUpdate::kTray);
-    if (!m_isolated && m_settings.check_for_updates) {
-        StartUpdateCheck(UpdateCheckMode::Automatic);
-    }
-    m_initialized = true;
+    m_applicationController.AttachPopup(m_hWnd);
     return true;
 }
 
 LRESULT MainWindow::OnInitDialog(UINT, WPARAM, LPARAM, BOOL& handled) {
     handled = TRUE;
-    if (!InitializeHistoryControls()) {
-        return FALSE;
-    }
-    return TRUE;
+    m_dialogInitialized = (m_initialized || (m_isolated && Initialize())) && InitializeHistoryControls();
+    return m_dialogInitialized ? TRUE : FALSE;
 }
 
 LRESULT MainWindow::OnSize(UINT, WPARAM, LPARAM, BOOL& handled) {
@@ -2541,9 +2617,7 @@ LRESULT MainWindow::OnHistoryIcons(UINT, WPARAM, LPARAM, BOOL& handled) {
 }
 
 LRESULT MainWindow::OnClose(UINT, WPARAM, LPARAM, BOOL&) {
-    if (m_exiting) {
-        DestroyWindow();
-    } else {
+    if (!m_exiting) {
         DismissPopup();
     }
     return 0;
@@ -2690,6 +2764,9 @@ LRESULT MainWindow::OnHotKey(UINT, WPARAM wParam, LPARAM, BOOL& handled) {
 
 LRESULT MainWindow::OnOpenHotkeyMessage(UINT, WPARAM, LPARAM lParam, BOOL& handled) {
     handled = TRUE;
+    if (m_exiting || m_creatingDialog || m_modalShowing || m_trayMenuShowing) {
+        return 0;
+    }
     // A second press only hides. Recapturing here would replace the window
     // that was in front when we opened.
     if (!m_popupVisible && lParam != 0) {
@@ -2809,10 +2886,10 @@ LRESULT MainWindow::OnUpdateCheckerResult(UINT, WPARAM, LPARAM, BOOL &handled) {
 }
 
 LRESULT MainWindow::OnDestroy(UINT, WPARAM, LPARAM, BOOL&) {
+    m_dialogInitialized = false;
     m_popupVisible = false;
     m_outsideDismissTick = 0;
     UninstallPopupDismissHooks();
-    m_applicationController.StopUpdateChecks();
     KillTimer(AppConstants::Timer::kSearchResultCommit);
     m_deferredHistoryResult.reset();
     KillTimer(AppConstants::Timer::kPreview);
@@ -2821,20 +2898,18 @@ LRESULT MainWindow::OnDestroy(UINT, WPARAM, LPARAM, BOOL&) {
         m_previewWindow.DestroyWindow();
     }
     m_historyListControls.Shutdown();
-    m_keyboardHandler.Shutdown();
-    m_applicationController.Shutdown();
-    RemoveTrayIcon();
     const HFONT default_font = static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
-    m_search.SetFont(default_font, FALSE);
-    m_historyListControls.HistoryListWindow().SetFont(default_font, FALSE);
-    m_historyListControls.PinsListWindow().SetFont(default_font, FALSE);
-    m_previewToggle.SetFont(default_font, FALSE);
-    m_footerClear.SetFont(default_font, FALSE);
-    m_footerSettings.SetFont(default_font, FALSE);
-    m_footerAbout.SetFont(default_font, FALSE);
-    m_footerExit.SetFont(default_font, FALSE);
+    for (const CWindow control : {CWindow(m_search),
+             CWindow(m_historyListControls.HistoryListWindow()), CWindow(m_historyListControls.PinsListWindow()),
+             CWindow(m_previewToggle), CWindow(m_footerClear), CWindow(m_footerSettings),
+             CWindow(m_footerAbout), CWindow(m_footerExit)}) {
+        if (::IsWindow(control)) {
+            ::SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(default_font), FALSE);
+        }
+    }
+    m_tooltips.Detach();
+    m_pasteController.SetOwner(m_backgroundWindow.m_hWnd);
     m_historyRenderer.Shutdown();
-    PostQuitMessage(0);
     return 0;
 }
 
@@ -2844,7 +2919,7 @@ bool MainWindow::AddTrayIcon() {
         return true;
     }
     return m_trayIcon.Add(
-        m_hWnd,
+        m_backgroundWindow.m_hWnd,
         kTrayIconId,
         AppConstants::kTrayIconMessage,
         Localization::Text(IDS_MAIN_TRAY_TOOLTIP),
@@ -2857,16 +2932,26 @@ void MainWindow::ShowMainWindow() {
 }
 
 void MainWindow::ShowMainWindow(PopupPosition popup_position) {
+    if (m_creatingDialog || m_exiting || m_modalShowing || m_trayMenuShowing) {
+        return;
+    }
+    // Capture before creating or activating any window, and preserve the target
+    // saved by a hotkey or tray-menu callback when foreground has moved to us.
+    const HWND foreground = ::GetForegroundWindow();
+    if (foreground != nullptr && !IsOurWindow(foreground)) {
+        m_pasteController.CaptureTargetWindow(foreground);
+    }
+    if (!EnsureDialog()) {
+        return;
+    }
     m_outsideDismissTick = 0;
     m_activePopupPosition = popup_position;
     m_resetHistoryListOnOpen = true;
     m_keyboardHandler.ClearHistoryHover();
-    // Keep a hotkey-time capture if FG already moved to us/shell; otherwise refresh.
-    m_pasteController.CaptureTargetWindow();
     m_previewSuppressed = false;
     m_search.SetWindowText(L"");
     HidePreview();
-    RequestUiUpdate(AppConstants::UiUpdate::kHistory | AppConstants::UiUpdate::kLayout);
+    m_pendingUpdates |= AppConstants::UiUpdate::kHistory | AppConstants::UiUpdate::kLayout;
     PositionPopup(popup_position);
 
     m_popupVisible = true;

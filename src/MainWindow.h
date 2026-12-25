@@ -68,8 +68,6 @@ public:
         MESSAGE_HANDLER(AppConstants::kHistoryIconMessage, OnHistoryIcons)
         MESSAGE_HANDLER(WM_CLOSE, OnClose)
         MESSAGE_HANDLER(WM_TIMER, OnTimer)
-        MESSAGE_HANDLER(WM_HOTKEY, OnHotKey)
-        MESSAGE_HANDLER(AppConstants::kOpenHotkeyMessage, OnOpenHotkeyMessage)
         MESSAGE_HANDLER(WM_KEYDOWN, OnKeyDown)
         MESSAGE_HANDLER(WM_CHAR, OnChar)
         MESSAGE_HANDLER(WM_SYSKEYDOWN, OnKeyDown)
@@ -78,25 +76,15 @@ public:
         MESSAGE_HANDLER(WM_IME_STARTCOMPOSITION, OnImeStart)
         MESSAGE_HANDLER(WM_IME_ENDCOMPOSITION, OnImeEnd)
         MESSAGE_HANDLER(WM_DESTROY, OnDestroy)
-        MESSAGE_HANDLER(AppConstants::kTrayIconMessage, OnTrayIcon)
-        MESSAGE_HANDLER(AppConstants::kUiUpdateMessage, OnUiUpdate)
-        MESSAGE_HANDLER(WM_CLIPBOARDUPDATE, OnClipboardUpdate)
         MESSAGE_HANDLER(AppConstants::kPreviewWorkerResultMessage, OnPreviewWorkerResult)
         MESSAGE_HANDLER(AppConstants::kThumbnailWorkerResultMessage, OnThumbnailWorkerResult)
         MESSAGE_HANDLER(AppConstants::kThumbnailViewportMessage, OnThumbnailViewport)
-        MESSAGE_HANDLER(AppConstants::kStorageWorkerResultMessage, OnStorageWorkerResult)
-        MESSAGE_HANDLER(AppConstants::kUpdateCheckerResultMessage, OnUpdateCheckerResult)
         COMMAND_HANDLER(IDC_HISTORY_SEARCH, EN_CHANGE, OnSearchChanged)
         COMMAND_HANDLER(IDC_HISTORY_CLEAR, BN_CLICKED, OnClearHistoryButton)
         COMMAND_HANDLER(IDC_HISTORY_SETTINGS, BN_CLICKED, OnSettingsButton)
         COMMAND_HANDLER(IDC_HISTORY_ABOUT, BN_CLICKED, OnAboutButton)
         COMMAND_HANDLER(IDC_HISTORY_PREVIEW, BN_CLICKED, OnPreviewToggleButton)
         COMMAND_HANDLER(IDC_HISTORY_EXIT, BN_CLICKED, OnExitButton)
-        COMMAND_ID_HANDLER(kTrayCommandShow, OnTrayShowCommand)
-        COMMAND_ID_HANDLER(kTrayCommandSettings, OnTraySettingsCommand)
-        COMMAND_ID_HANDLER(kTrayCommandClear, OnTrayClearCommand)
-        COMMAND_ID_HANDLER(kTrayCommandIgnore, OnTrayIgnoreCommand)
-        COMMAND_ID_HANDLER(kTrayCommandExit, OnTrayExitCommand)
         // Preview actions carry an item ID in lParam, so this final WM_COMMAND
         // handler is retained for that nonstandard notification payload.
         MESSAGE_HANDLER(WM_COMMAND, OnCommand)
@@ -120,8 +108,24 @@ public:
         MESSAGE_HANDLER(WM_KEYUP, OnMenuButtonKeyDown)
         MESSAGE_HANDLER(WM_SYSKEYUP, OnMenuButtonKeyDown)
         MESSAGE_HANDLER(WM_CHAR, OnMenuButtonChar)
+    ALT_MSG_MAP(kBackgroundMessageMap)
+        MESSAGE_HANDLER(WM_CLOSE, OnClose)
+        MESSAGE_HANDLER(WM_HOTKEY, OnHotKey)
+        MESSAGE_HANDLER(AppConstants::kOpenHotkeyMessage, OnOpenHotkeyMessage)
+        MESSAGE_HANDLER(AppConstants::kTrayIconMessage, OnTrayIcon)
+        MESSAGE_HANDLER(AppConstants::kUiUpdateMessage, OnUiUpdate)
+        MESSAGE_HANDLER(WM_CLIPBOARDUPDATE, OnClipboardUpdate)
+        MESSAGE_HANDLER(AppConstants::kStorageWorkerResultMessage, OnStorageWorkerResult)
+        MESSAGE_HANDLER(AppConstants::kUpdateCheckerResultMessage, OnUpdateCheckerResult)
+        COMMAND_ID_HANDLER(kTrayCommandShow, OnTrayShowCommand)
+        COMMAND_ID_HANDLER(kTrayCommandSettings, OnTraySettingsCommand)
+        COMMAND_ID_HANDLER(kTrayCommandClear, OnTrayClearCommand)
+        COMMAND_ID_HANDLER(kTrayCommandIgnore, OnTrayIgnoreCommand)
+        COMMAND_ID_HANDLER(kTrayCommandExit, OnTrayExitCommand)
     END_MSG_MAP()
 
+    bool Initialize();
+    void Shutdown();
     bool AddTrayIcon();
     void ShowMainWindow();
     void ExitForInstaller();
@@ -140,7 +144,21 @@ private:
 
     enum : DWORD {
         kSearchControlMessageMap = 1,
-        kMenuButtonMessageMap = 2
+        kMenuButtonMessageMap = 2,
+        kBackgroundMessageMap = 3
+    };
+
+    class BackgroundWindow : public CWindowImpl<BackgroundWindow> {
+    public:
+        explicit BackgroundWindow(MainWindow &owner) : m_owner(owner) {}
+        DECLARE_WND_CLASS_EX(_T("Maccy.BackgroundWindow"), 0, -1)
+
+        BEGIN_MSG_MAP(BackgroundWindow)
+            CHAIN_MSG_MAP_ALT_MEMBER(m_owner, kBackgroundMessageMap)
+        END_MSG_MAP()
+
+    private:
+        MainWindow &m_owner;
     };
 
     enum class ExitReason {
@@ -157,7 +175,9 @@ private:
 
     // Control management
     bool BindControls();
+    bool EnsureDialog();
     bool InitializeHistoryControls();
+    HWND DialogOwner() const noexcept { return m_hWnd != nullptr ? m_hWnd : m_backgroundWindow.m_hWnd; }
     void ApplyHistoryFonts();
     void LayoutHistoryControls();
     void RedrawHistoryLists();
@@ -310,6 +330,7 @@ private:
     ApplicationController m_applicationController;
 
     // Components
+    BackgroundWindow m_backgroundWindow{*this};
     PasteController m_pasteController;
     HistoryRenderer m_historyRenderer;
     KeyboardHandler m_keyboardHandler;
@@ -398,5 +419,7 @@ private:
     bool m_trayMenuShowing = false;
     bool m_isolated = false;
     bool m_initialized = false;
+    bool m_dialogInitialized = false;
+    bool m_creatingDialog = false;
     std::wstring m_initializationError;
 };

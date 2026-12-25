@@ -31,6 +31,7 @@ public:
     void Shutdown();
 
     // Low-level keyboard hook for the open-popup chord (not RegisterHotKey).
+    void SetHotkeyWindow(HWND window) noexcept;
     bool InstallOpenHotkeyHook(UINT hotkeyId);
     void UninstallOpenHotkeyHook(UINT hotkeyId);
     bool IsHotkeyRegistered() const { return m_hotkeyRegistered; }
@@ -134,6 +135,7 @@ private:
     CListBox m_pinsList;
     std::array<CButton, AppConstants::UI::kFooterButtonCount> m_footerButtons{};
 
+    HWND m_hotkeyWindow = nullptr;
     bool m_hotkeyRegistered = false;
     HHOOK m_keyboardHook = nullptr;
     bool m_suppressingOpenKey = false;
