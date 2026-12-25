@@ -1,7 +1,6 @@
 #include "PreviewDecoder.h"
 #include "ClipboardRules.h"
 #include "GdiScope.h"
-#include "Win32Resources.h"
 
 #include <atlbase.h>
 #include <atlapp.h>
@@ -11,10 +10,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
-#include <cwctype>
 #include <cstring>
 #include <limits>
-#include <utility>
 
 namespace {
 
@@ -264,7 +261,8 @@ std::optional<PreviewBitmap> CreateBitmapFromEncoded(
     UINT maximum_height,
     std::stop_token stop_token
 ) {
-    if (bytes.empty() || stop_token.stop_requested()) {
+    if (bytes.empty() || bytes.size() > std::numeric_limits<DWORD>::max() ||
+        stop_token.stop_requested()) {
         return std::nullopt;
     }
 
@@ -278,22 +276,15 @@ std::optional<PreviewBitmap> CreateBitmapFromEncoded(
         return std::nullopt;
     }
 
-    UniqueGlobal memory(::GlobalAlloc(GMEM_MOVEABLE, bytes.size()));
-    if (!memory) {
+    // WIC takes a mutable pointer, but decoding only reads the borrowed buffer.
+    // The stream and decoder stay local so both release it before bytes can expire.
+    CComPtr<IWICStream> stream;
+    if (FAILED(factory->CreateStream(&stream)) ||
+        FAILED(stream->InitializeFromMemory(
+            const_cast<BYTE *>(bytes.data()), static_cast<DWORD>(bytes.size())
+        ))) {
         return std::nullopt;
     }
-    ScopedGlobalLock destination(memory.Get());
-    if (destination.Data() == nullptr) {
-        return std::nullopt;
-    }
-    std::memcpy(destination.Data(), bytes.data(), bytes.size());
-    destination.Unlock();
-
-    CComPtr<IStream> stream;
-    if (FAILED(::CreateStreamOnHGlobal(memory.Get(), TRUE, &stream))) {
-        return std::nullopt;
-    }
-    memory.Release();
 
     CComPtr<IWICBitmapDecoder> decoder;
     if (FAILED(factory->CreateDecoderFromStream(

@@ -121,5 +121,7 @@ private:
     ) const;
 
     sqlite3 *m_db = nullptr;
+    mutable sqlite3_stmt *m_getItemStatement = nullptr;
+    mutable sqlite3_stmt *m_imagePreviewStatement = nullptr;
     std::filesystem::path m_path;
 };

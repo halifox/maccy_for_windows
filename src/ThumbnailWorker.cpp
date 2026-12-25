@@ -61,6 +61,10 @@ void ThumbnailWorker::Submit(Request request, ResultCallback callback) {
         if (m_stopping) {
             return;
         }
+        // MainWindow submits generations in order and ignores stale results.
+        if (!m_jobs.empty() && m_jobs.back().request.generation < request.generation) {
+            m_jobs.clear();
+        }
         m_jobs.push_back(Job{std::move(request), std::move(callback)});
     }
     m_jobCondition.notify_one();

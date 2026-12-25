@@ -4,38 +4,26 @@
 
 # Maccy for Windows
 
-一个 Windows 剪贴板历史工具，受 macOS 版 [Maccy](https://github.com/p0deje/Maccy) 启发。
+轻量的 Windows 原生剪贴板管理器。按 <kbd>Win</kbd> + <kbd>V</kbd>，搜索、预览和复用复制过的文本、图片与文件。
 
-[![Platform: Windows x64](https://img.shields.io/badge/platform-Windows%20x64-0078D4)](#从源码构建)
-[![Built with C++20](https://img.shields.io/badge/built%20with-C%2B%2B20-00599C)](#从源码构建)
-[![Storage: SQLite](https://img.shields.io/badge/storage-SQLite-003B57)](#数据隐私和删除)
-[![License: MIT](https://img.shields.io/badge/license-MIT-lightgrey)](LICENSE)
-[![No telemetry](https://img.shields.io/badge/telemetry-none-brightgreen)](#数据隐私和删除)
+[![Windows x64](https://img.shields.io/badge/Windows-x64-0078D4)](#安装与更新)
+[![最新版本](https://img.shields.io/github/v/release/halifox/maccy_for_windows)](https://github.com/halifox/maccy_for_windows/releases/latest)
+[![发行版总下载量](https://img.shields.io/github/downloads/halifox/maccy_for_windows/total)](https://github.com/halifox/maccy_for_windows/releases)
+[![MIT License](https://img.shields.io/badge/license-MIT-lightgrey)](LICENSE)
 
-[功能](#功能概览) · [安装](#安装) · [构建](#从源码构建) · [数据与隐私](#数据隐私和删除)
+**[下载最新版](https://github.com/halifox/maccy_for_windows/releases/latest)** · [更新日志](CHANGELOG.md) · [提交问题](https://github.com/halifox/maccy_for_windows/issues)
+
+[功能特性](#功能特性) · [安装与更新](#安装与更新) · [快捷键](#快捷键) · [性能实测](#性能实测) · [数据与隐私](#数据与隐私) · [常见问题](#常见问题) · [从源码构建](#从源码构建)
 
 </div>
 
----
+| 图文历史 | 托盘私有内存 | 打开后私有内存 | 搜索至零行 |
+| :---: | :---: | :---: | :---: |
+| **1,000 条** | **4.30 MiB** | **4.77 MiB** | **4.19 ms** |
 
-> [!WARNING]
->
-> **本项目不是 Maccy 官方 Windows 版本，也不隶属于、代表或获得 Maccy 官方项目授权。**
+Windows x64 Release 实测，测试库含 750 条短文本和 250 张图片。搜索耗时取 10 轮无匹配查询的中位数。[查看测试条件](docs/performance-overview.md)
 
-> [!CAUTION]
->
-> **关于杀毒软件误报：** 为实现全局快捷键和跨应用粘贴，本项目使用 `WH_KEYBOARD_LL` 监听低级键盘事件，并可能屏蔽按键后通过 `SendInput` 重放。`WH_KEYBOARD_LL + 屏蔽按键 + SendInput 重放` 正是杀软常见的键盘记录器、自动化工具或木马启发式特征，因此部分杀软可能将 Maccy 报告为木马或高风险程序。该行为本身不代表恶意，但行为模式确实很像。请从 [GitHub Releases](https://github.com/halifox/maccy_for_windows/releases) 下载程序，并核对 GitHub Release 页面中对应安装包的 SHA256。
-
-## 功能概览
-
-- 通过 Windows 系统托盘和全局快捷键访问剪贴板历史；
-- 保存文本、图片和文件剪贴板格式；
-- 支持精确、模糊、正则和混合搜索；
-- 精确搜索使用 SQLite FTS5，图片本身不参与文本搜索；
-- 支持固定项目、编辑固定文本、忽略应用程序、剪贴板格式和正则内容；
-- 支持 Windows 剪贴板历史记录标记，避免保存明确标记为不应进入历史的内容；
-- 可手动或在启动时检查 GitHub Releases，只提示新版本，不自动下载或替换程序；
-- 本地 SQLite 存储，不上传剪贴板内容。
+> 本项目受 macOS 版 [Maccy](https://github.com/p0deje/Maccy) 启发，由社区独立开发，与原项目无官方关联。
 
 ## 界面预览
 
@@ -44,95 +32,125 @@
   <img src="screenshot/screenshot_5.png" width="60%" />
 </div>
 
-## 与原版 Maccy 的差异
+## 功能特性
 
-- Maccy 使用 macOS 菜单栏；本项目使用 Windows 系统托盘和全局快捷键。
-- Maccy 定时检查剪贴板；本项目使用 Windows `WM_CLIPBOARDUPDATE` 事件监听。
-- Maccy 主要搜索生成后的项目标题；本项目还会搜索保存的文本正文和文件路径。
-- Maccy 会尝试使用 OCR 生成图片标题；本项目不进行 OCR，图片仅作为图片项目保存和预览。
-- Maccy 使用 macOS Pasteboard 和 SwiftData；本项目使用 Windows 原生剪贴板格式和 SQLite BLOB。
-- 本项目不包含 Universal Clipboard、iCloud 或 macOS App Intents 等 macOS 集成。
+- **查找历史**　输入关键词搜索标题、文本正文和文件路径，支持精确、模糊、正则和混合搜索。
+- **预览内容**　在列表中查看图片缩略图，打开预览确认内容后再复制或粘贴。
+- **固定常用内容**　将常用回复、命令或文件固定在列表中，随时编辑固定的文本。
+- **控制记录范围**　按应用、剪贴板格式或正则表达式排除内容，也可以遵循 Windows 剪贴板历史排除标记。
+- **本地保存**　历史记录和设置保存在当前 Windows 用户的电脑上。应用无遥测，不上传剪贴板内容。
 
-## 内存测试
+## 安装与更新
 
-|    历史记录 | 内容                 |   后台内存占用 |
-|--------:|--------------------|---------:|
-|     0 条 | 全新启动，无历史记录         |  3.07 MB |
-|   200 条 | 每条 55 字节的短文本       |  3.99 MB |
-|   200 条 | 每条 50 KB 的长文本      | 10.84 MB |
-|   200 条 | 每张 800 × 600 像素的图片 | 11.54 MB |
-|   200 条 | 短文本、长文本和图片混合       | 12.04 MB |
-|  1000 条 | 每条 55 字节的短文本       |  8.38 MB |
-|  1000 条 | 每条 50 KB 的长文本      | 36.05 MB |
-|  1000 条 | 每张 800 × 600 像素的图片 | 14.43 MB |
-|  1000 条 | 短文本、长文本和图片混合       | 18.46 MB |
+1. 在 [最新发行版](https://github.com/halifox/maccy_for_windows/releases/latest) 的 **Assets** 中下载 `MaccyForWindows-<版本号>-x64.exe`，核对发布页上的 SHA-256 校验值。
+2. 运行安装程序。默认安装到 `%LOCALAPPDATA%\Programs\maccy`，仅供当前用户使用，无需管理员权限。
+3. 启动 Maccy，复制一段文字，按 <kbd>Win</kbd> + <kbd>V</kbd> 打开历史。输入关键词，用方向键选中记录，按 <kbd>Enter</kbd> 将它复制回剪贴板。
 
-## 安装
+升级时直接运行新版安装程序。安装程序会关闭正在运行的 Maccy，并保留历史、设置和固定项。使用旧版全机安装的用户请先卸载旧版，再安装当前用户版本。
 
-请从 [GitHub Releases](https://github.com/halifox/maccy_for_windows/releases) 下载带有版本号的 NSIS 安装程序，并核对 GitHub Release 页面中对应安装包的 SHA256。
+## 快捷键
 
-NSIS 安装程序仅为当前 Windows 用户安装到 `%LOCALAPPDATA%\Programs\maccy`，无需管理员权限；开始菜单快捷方式和登录启动项也仅属于当前用户。安装完成页可选择启动 Maccy，桌面快捷方式可在安装过程中选择。
+下表按默认设置列出。打开历史后可以直接输入关键词。
 
-升级请使用同一个 NSIS 安装程序：从应用的更新提示打开 GitHub Releases，下载新版安装程序并运行。安装程序会关闭正在运行的 Maccy，在原用户安装目录内替换程序文件，并保留剪贴板历史、设置和登录启动项。旧版全机安装需先由管理员卸载一次，再安装每用户版本。
+| 快捷键 | 操作 |
+| --- | --- |
+| <kbd>Win</kbd> + <kbd>V</kbd> | 打开或隐藏剪贴板历史 |
+| <kbd>↑</kbd> / <kbd>↓</kbd> | 选择上一条或下一条 |
+| <kbd>Enter</kbd> | 将选中项复制回剪贴板 |
+| <kbd>Alt</kbd> + <kbd>Enter</kbd> | 将选中项直接粘贴到原窗口 |
+| <kbd>Ctrl</kbd> + <kbd>1</kbd> 至 <kbd>9</kbd> | 按列表右侧编号快速选用未固定的记录 |
+| <kbd>Ctrl</kbd> + <kbd>Space</kbd> | 打开或关闭预览 |
+| <kbd>Ctrl</kbd> + <kbd>P</kbd> | 固定或取消固定 |
+| <kbd>Ctrl</kbd> + <kbd>D</kbd> | 删除选中项 |
+| <kbd>Ctrl</kbd> + <kbd>,</kbd> | 打开设置 |
+| <kbd>Esc</kbd> | 隐藏历史窗口 |
 
-卸载时默认保留 `%LOCALAPPDATA%\maccy` 中的剪贴板历史和设置。若要同时删除历史、固定项目、设置及其他 Maccy 本地数据，请在卸载页勾选删除选项；此操作不可撤销。
+启用默认粘贴后，<kbd>Enter</kbd> 和 <kbd>Alt</kbd> + <kbd>Enter</kbd> 的操作互换。打开历史、预览、固定和删除的快捷键可以在设置中修改。
 
-用户可见变化记录见 [`CHANGELOG.md`](CHANGELOG.md)。
+## 性能实测
+
+在相同窗口尺寸下，图文历史从 200 条增加到 1,000 条，打开窗口后的私有内存增加了 **0.57 MiB**。长文本需要读取和匹配更多字符，搜索耗时也更长。
+
+| 测试数据 | 托盘私有内存 | 打开后私有内存 | 搜索至零行 | 清空搜索后恢复全部行 |
+| --- | ---: | ---: | ---: | ---: |
+| 200 条图文 | 3.70 MiB | 4.20 MiB | 1.61 ms | 4.61 ms |
+| 1,000 条图文 | 4.30 MiB | 4.77 MiB | 4.19 ms | 16.10 ms |
+| 1,000 条长文本 | 17.02 MiB | 17.86 MiB | 25.46 ms | 28.22 ms |
+
+Maccy 使用 C++20、WTL 和 GDI 构建原生窗口。刷新列表时复用相同的行，只为可见区域及附近的图片加载缩略图。下表对比这项优化前后的资源占用和响应速度。
+
+| 1,000 条图文 | 优化前 | 优化后 | 降幅 |
+| --- | ---: | ---: | ---: |
+| 托盘待机私有内存（首次打开前） | 11.73 MiB | **4.30 MiB** | 63.3% |
+| 打开后私有内存 | 12.38 MiB | **4.77 MiB** | 61.5% |
+| 打开后工作集 | 30.12 MiB | **22.65 MiB** | 24.8% |
+| 每轮搜索和清空的平均 CPU 时间 | 90.62 ms | **23.44 ms** | 74.1% |
+| 清空搜索后恢复全部行 | 19.66 ms | **16.10 ms** | 18.1% |
+| 打开后 GDI 对象数 | 278 | **42** | 84.9% |
+
+测试版本为 `b083c3d` 和 `9ad0f70`。托盘内存在首次打开窗口前采样，工作集包含共享页。搜索计时到列表行数更新为止，CPU 时间累计进程内所有线程的工作量。1,000 条为预置测试规模，默认保留 200 条未固定记录，设置上限为 999 条。
+
+[性能对照与测试方法](docs/performance-overview.md) · [列表与缩略图优化](docs/performance-wtl-9ad0f70.md) · [数据库与搜索优化](docs/performance-wtl-7458384.md) · [WTL 与 Slint](docs/performance-wtl-slint.md) · [GPUI 与 Slint](docs/performance-gpui-slint.md)
+
+## 数据与隐私
+
+| 项目 | 默认行为 |
+| --- | --- |
+| 历史和设置 | 保存在本机 SQLite 数据库 `%LOCALAPPDATA%\maccy\maccy.db` |
+| 数据库加密 | 无应用层加密，能读取该文件的进程也可能读取历史内容 |
+| 遥测和剪贴板上传 | 无 |
+| 更新检查 | 可手动检查，或开启启动时检查。应用请求 GitHub Releases 版本信息，由用户下载和安装更新 |
+
+剪贴板可能包含密码、令牌和私人文本。可以在设置中忽略密码管理器等应用，或配置内容过滤规则。数据库备份、WAL 文件和彻底清理步骤见[隐私和数据说明](PRIVACY.md)。
+
+## 常见问题
+
+<details>
+<summary>按 Win + V 没有打开 Maccy，怎么办？</summary>
+
+先从系统托盘打开 Maccy，检查设置中的全局快捷键。如果希望继续用 Win + V 打开 Windows 剪贴板历史，可以给 Maccy 指定其他组合键。
+
+</details>
+
+<details>
+<summary>为什么搜索不到图片里的文字？</summary>
+
+Maccy 可以按图片记录的标题搜索。当前版本不对图片进行文字识别（OCR）。
+
+</details>
+
+<details>
+<summary>为什么安全软件可能报告风险？</summary>
+
+为实现全局快捷键和跨应用粘贴，Maccy 使用 `WH_KEYBOARD_LL` 监听低级键盘事件，可能屏蔽按键并用 `SendInput` 重放。这些行为可能触发安全软件的启发式检测。请从 [GitHub Releases](https://github.com/halifox/maccy_for_windows/releases) 下载安装程序，并核对对应版本的 SHA-256 校验值。
+
+</details>
+
+<details>
+<summary>卸载会删除我的历史记录吗？</summary>
+
+默认保留历史记录和设置。要同时清除本地数据，请在卸载时勾选删除数据选项。删除不可撤销，请提前备份需要保留的记录。[数据清理说明](PRIVACY.md#删除和卸载)
+
+</details>
 
 ## 从源码构建
 
-开发环境要求：
+在 Windows x64 上安装支持 C++20 的 Visual Studio C++ 工具链、CMake 3.25 或更高版本、Ninja、vcpkg 和 NSIS。确保 `makensis.exe` 在 `PATH` 中。
 
-- Windows x64；
-- Visual Studio C++ 工具链；
-- CMake 3.25 或更高版本；
-- Ninja；
-- vcpkg；
-- C++20 编译器；
-- NSIS，并确保 `makensis.exe` 在 `PATH` 中。
-
-在 Visual Studio x64 Developer PowerShell 的仓库根目录运行下面这一条命令，即可完成 Release 配置、编译，并生成 NSIS 安装程序和 SHA-256 校验文件：
+在 Visual Studio x64 Developer PowerShell 中进入仓库根目录，将下面的 vcpkg 路径替换为本机路径后运行：
 
 ```powershell
 cmake -DVCPKG_ROOT=C:/dev/vcpkg -P cmake/package-x64.cmake
 ```
 
-`VCPKG_ROOT` 指向 vcpkg 根目录，默认版本从根目录的 `version.txt` 读取。需要临时覆盖时可传入 `-DMACCY_VERSION="X.Y.Z"`。首次运行会通过 `vcpkg.json` 安装依赖；产物和校验文件写入 `build/packages/`。脚本使用 x64 Visual Studio Release 配置，版本号会写入程序和安装包。
-
-## 数据、隐私和删除
-
-剪贴板历史包含用户可能不希望长期保存的密码、令牌、私人文本、图片和文件路径。应用默认将数据保存在：
-
-```text
-%LOCALAPPDATA%\maccy\maccy.db
-```
-
-SQLite 的 `-wal` 和 `-shm` 文件也是数据库的一部分。当前存储未提供应用层加密；拥有当前 Windows 用户数据访问权限的进程可能读取这些内容。请在使用密码管理器、银行信息或其他敏感数据时配置忽略规则，并阅读 [隐私和数据说明](PRIVACY.md)。
-
-应用不包含遥测、剪贴板上传或后台自动下载安装服务。更新检查只请求 GitHub Releases 的公开版本信息；发现新版本后，应用会在用户确认后打开浏览器，不会自动下载或替换程序。
-
-删除历史并不等同于取证意义上的安全擦除。需要彻底清理时，应退出应用后按照 [隐私和数据说明](PRIVACY.md) 删除数据库及其 WAL 文件。
-
-## 许可证和第三方内容
-
-除明确标注的第三方文件外，本项目源代码采用 MIT License，见 [`LICENSE`](LICENSE)。
-
-第三方组件和视觉资源遵循各自的许可证，来源和分发说明见 [`THIRD_PARTY_NOTICES/README.md`](THIRD_PARTY_NOTICES/README.md)：
-
-- Maccy 图标和视觉资源：MIT License，见 [`THIRD_PARTY_NOTICES/Maccy-LICENSE.txt`](THIRD_PARTY_NOTICES/Maccy-LICENSE.txt)；
-- WTL、SQLite、Boost.Beast、Boost.JSON、Boost.Locale、OpenSSL 及其传递依赖：许可证和版权声明见发行包 `licenses/<port>/copyright` 目录，具体文件位置见第三方内容说明。
-
-Maccy 的名称和 Logo 仍属于其相应权利人；本项目的许可证声明不构成商标或品牌授权。
+脚本通过 `vcpkg.json` 安装依赖，构建 Release 版本，并将 NSIS 安装程序和 `SHA256SUMS.txt` 写入 `build/packages/`。默认版本来自 `version.txt`，可在 `-P` 前添加 `-DMACCY_VERSION="X.Y.Z"` 覆盖。
 
 ## 参与贡献
 
-欢迎提交问题、改进建议和 Pull Request。提交前请阅读：
+欢迎[提交问题](https://github.com/halifox/maccy_for_windows/issues)、改进建议和 Pull Request。请先阅读[贡献指南](CONTRIBUTING.md)。公开日志和截图前，请移除密码、令牌及私人剪贴板内容。安全漏洞请按[安全政策](SECURITY.md)私下报告。
 
-- [贡献指南](CONTRIBUTING.md)；
-- [安全政策](SECURITY.md)。
+## 许可证与致谢
 
-请不要在公开 Issue 中提交安全漏洞、密码、令牌或未脱敏的剪贴板内容。
-
-## 致谢
+项目源码采用 [MIT 许可证](LICENSE)，单独标注的第三方内容按各自许可证分发。Maccy 图标和视觉资源采用 [MIT 许可证](THIRD_PARTY_NOTICES/Maccy-LICENSE.txt)。依赖及分发说明见[第三方声明](THIRD_PARTY_NOTICES/README.md)。Maccy 名称和 Logo 归相应权利人所有，许可证声明不构成商标或品牌授权。
 
 感谢 [Alex Rodionov](https://github.com/p0deje) 和 Maccy 项目为 macOS 提供了优秀的剪贴板工具，也感谢其 MIT 许可证允许社区学习、修改和再利用相关软件与资源。

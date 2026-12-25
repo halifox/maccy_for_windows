@@ -9,10 +9,8 @@
 
 #include <functional>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
-#include "Constants.h"
 #include "ClipboardData.h"
 #include "HistoryRenderer.h"
 #include "KeyboardHandler.h"
@@ -38,10 +36,9 @@ public:
     void SetImageMaxHeight(int image_max_height) noexcept;
     int RowHeightPixels(const CListBox &list, int row) const noexcept;
     int TotalHeightPixels(const CListBox &list) const noexcept;
-    void UpdateItemHeight(sqlite3_int64 item_id) noexcept;
     bool DeferListRefresh() noexcept;
     void UpdateAllItemHeights() noexcept;
-    void SetPendingMeasureItems(HWND list, std::vector<int> item_indices);
+    void ReplaceItems(std::vector<ClipboardItem> items);
     void ResetScrollPositions() noexcept;
 
     void Configure(KeyboardHandler &keyboard_handler,
@@ -82,6 +79,7 @@ protected:
 private:
     CListBox &CurrentHistoryList() noexcept;
     bool IsConfigured() const noexcept;
+    int HeightForItem(HWND list, const ClipboardItem *item) const noexcept;
 
     LRESULT OnHistoryListMouseMove(UINT, WPARAM, LPARAM lParam, BOOL &handled);
     LRESULT OnHistoryListMouseLeave(UINT, WPARAM, LPARAM, BOOL &handled);
@@ -112,5 +110,7 @@ private:
     int m_wheelRemainder = 0;
     bool m_wheelGesture = false;
     bool m_refreshAfterWheel = false;
-    std::unordered_map<HWND, std::vector<int>> m_pendingMeasureItems;
+    UINT m_itemHeightDpi = 0;
+    HWND m_measuringList = nullptr;
+    const ClipboardItem *m_measuringItem = nullptr;
 };

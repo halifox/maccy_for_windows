@@ -85,6 +85,70 @@ void CheckFileMetadata() {
         "ANSI file lists must remain supported");
 }
 
+void CheckSearchHistory() {
+    Database database(L":memory:");
+    auto first = Capture(Files({L"C:\\QX.txt"}));
+    first.title = L"MiXeD a.b a--[";
+    auto second = Capture(Files({L"C:\\report.txt"}));
+    second.fingerprint = L"second-test-file";
+    second.title = L"axb";
+    database.SaveClipboard(first, 10);
+    database.SaveClipboard(second, 10);
+    database.SaveClipboard(first, 10);
+
+    const auto exact = database.SearchHistory(L"mIxEd", 0, 0, false);
+    Check(exact.size() == 1 && exact.front().title == first.title, "Exact search must ignore case");
+    const auto path = database.SearchHistory(L"qX", 0, 0, false);
+    Check(path.size() == 1 && path.front().id == exact.front().id, "Short queries must search full file paths");
+    const auto fuzzy = database.SearchHistory(L"MxD", 1, 0, false);
+    Check(fuzzy.size() == 1 && fuzzy.front().id == exact.front().id, "Fuzzy search must ignore case");
+
+    const auto empty = database.SearchHistory(L"", 1, 2, false);
+    Check(empty.size() == 2 && empty.front().id == exact.front().id && empty.front().copy_count == 2,
+        "Empty searches must use the requested sort order");
+    database.TogglePin(empty.back().id, L"a", true);
+    const auto pins_first = database.SearchHistory(L"", 3, 2, false);
+    const auto pins_last = database.SearchHistory(L"", 3, 2, true);
+    Check(pins_first.size() == 2 && pins_first.front().pinned &&
+        pins_last.size() == 2 && pins_last.back().pinned, "Empty searches must respect pin placement");
+
+    const auto mixed_exact = database.SearchHistory(L"a.b", 3, 0, false);
+    Check(mixed_exact.size() == 1 && mixed_exact.front().id == exact.front().id,
+        "Mixed search must prefer literal matches");
+    const auto mixed_regex = database.SearchHistory(L"^a.b$", 3, 0, false);
+    Check(mixed_regex.size() == 1 && mixed_regex.front().id == empty.back().id,
+        "Mixed search must try regex when exact search misses");
+    const auto mixed_fuzzy = database.SearchHistory(L"A[", 3, 0, false);
+    Check(mixed_fuzzy.size() == 1 && mixed_fuzzy.front().id == exact.front().id,
+        "Mixed search must try fuzzy matching after an invalid regex");
+}
+
+void CheckRepeatedImageQueries() {
+    Database database(L":memory:");
+    ClipboardSnapshot image;
+    image.fingerprint = L"first-image";
+    image.title = L"First image";
+    image.has_image = true;
+    image.data.push_back({L"CF_DIB", CF_DIB, {1, 2, 3}});
+    database.SaveClipboard(image, 10);
+    image.fingerprint = L"second-image";
+    image.title = L"Second image";
+    image.data.front().bytes = {4, 5, 6};
+    database.SaveClipboard(image, 10);
+
+    const auto history = database.SearchHistory(L"", 0, 0, false);
+    Check(history.size() == 2, "Both images must be saved");
+    Check(!database.GetItem(0, PayloadMode::Preview), "Unknown image must miss");
+    const auto first = database.GetItem(history.back().id, PayloadMode::Preview);
+    Check(first && first->title == L"First image" && first->data.size() == 1 &&
+        first->data.front().bytes == std::vector<unsigned char>{1, 2, 3}, "First preview query returned the wrong image");
+    const auto second = database.GetItem(history.front().id, PayloadMode::Preview);
+    Check(second && second->title == L"Second image" && second->data.size() == 1 &&
+        second->data.front().bytes == image.data.front().bytes, "Reused preview query returned the wrong image");
+    database.DeleteItem(first->id);
+    Check(!database.GetItem(first->id, PayloadMode::Preview), "Deleted image must miss");
+}
+
 struct TemporaryFile {
     std::filesystem::path path;
     TemporaryFile() {
@@ -158,6 +222,8 @@ int main() {
     int exit_code = 0;
     try {
         CheckFileMetadata();
+        CheckSearchHistory();
+        CheckRepeatedImageQueries();
         CheckImagePreview();
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';

@@ -164,6 +164,12 @@ void HistoryRenderer::PrepareHistory(const std::vector<ClipboardItem> &items) {
     m_unpinnedShortcutNumbers.assign(items.size(), 0);
     int number = 0;
     for (size_t index = 0; index < items.size(); ++index) {
+        const auto &item = items[index];
+        const auto cached = m_imageThumbnails.find(item.id);
+        if (cached != m_imageThumbnails.end() && (!item.has_image || item.has_files ||
+            cached->second.copied_at != item.copied_at || cached->second.copy_count != item.copy_count)) {
+            m_imageThumbnails.erase(cached);
+        }
         if (!items[index].pinned) {
             ++number;
             if (number <= 9) {
@@ -173,17 +179,59 @@ void HistoryRenderer::PrepareHistory(const std::vector<ClipboardItem> &items) {
     }
 }
 
-void HistoryRenderer::SetImageThumbnails(std::unordered_map<sqlite3_int64, PreviewBitmap> thumbnails) {
-    m_imageThumbnails = std::move(thumbnails);
-}
-
-void HistoryRenderer::SetImageThumbnail(sqlite3_int64 id, PreviewBitmap thumbnail) {
-    m_imageThumbnails.insert_or_assign(id, std::move(thumbnail));
+void HistoryRenderer::SetImageThumbnail(const ClipboardItem &item, PreviewBitmap thumbnail) {
+    m_imageThumbnails.insert_or_assign(item.id, ImageThumbnailEntry{
+        std::move(thumbnail), item.copied_at, item.copy_count, ++m_thumbnailUseTick
+    });
 }
 
 const PreviewBitmap* HistoryRenderer::ImageThumbnail(sqlite3_int64 id) const noexcept {
     const auto it = m_imageThumbnails.find(id);
-    return it == m_imageThumbnails.end() ? nullptr : &it->second;
+    return it == m_imageThumbnails.end() ? nullptr : &it->second.bitmap;
+}
+
+void HistoryRenderer::TrimImageThumbnails(const std::vector<sqlite3_int64> &nearby, size_t visible_count,
+                                          bool keep_recent) {
+    std::unordered_set<sqlite3_int64> retained;
+    size_t bytes = 0;
+    const auto retain = [&](sqlite3_int64 id, const PreviewBitmap &bitmap, bool visible) {
+        const size_t cost = static_cast<size_t>(bitmap.width) * bitmap.height * 4;
+        if (!visible && (retained.size() >= AppConstants::UI::kThumbnailCacheCount ||
+            bytes + cost > AppConstants::UI::kThumbnailCacheBytes)) {
+            return false;
+        }
+        retained.insert(id);
+        bytes += cost;
+        return true;
+    };
+    for (size_t i = 0; i < nearby.size(); ++i) {
+        if (const auto *bitmap = ImageThumbnail(nearby[i])) {
+            retain(nearby[i], *bitmap, i < visible_count);
+        }
+    }
+    if (keep_recent) {
+        std::vector<sqlite3_int64> recent;
+        for (const auto &[id, entry] : m_imageThumbnails) {
+            if (!retained.contains(id)) {
+                recent.push_back(id);
+            }
+        }
+        std::sort(recent.begin(), recent.end(), [this](sqlite3_int64 lhs, sqlite3_int64 rhs) {
+            return m_imageThumbnails.at(lhs).last_used > m_imageThumbnails.at(rhs).last_used;
+        });
+        size_t recent_count = 0;
+        for (const auto id : recent) {
+            if (recent_count == AppConstants::UI::kThumbnailRecentCount) {
+                break;
+            }
+            if (retain(id, *ImageThumbnail(id), false)) {
+                ++recent_count;
+            }
+        }
+    }
+    std::erase_if(m_imageThumbnails, [&retained](const auto &entry) {
+        return !retained.contains(entry.first);
+    });
 }
 
 void HistoryRenderer::ClearImageThumbnails() noexcept {
@@ -683,14 +731,15 @@ void HistoryRenderer::DrawHistoryItem(DRAWITEMSTRUCT* draw,
                         layout.attachment.bottom - layout.attachment.top, 0, nullptr, DI_NORMAL);
                 }
             }
-        } else if (item.has_image && thumbnail != m_imageThumbnails.end() && thumbnail->second.handle != nullptr) {
-            const int width = thumbnail->second.width;
-            const int height = thumbnail->second.height;
+        } else if (item.has_image && thumbnail != m_imageThumbnails.end()) {
+            thumbnail->second.last_used = ++m_thumbnailUseTick;
+            const int width = thumbnail->second.bitmap.width;
+            const int height = thumbnail->second.bitmap.height;
             const int x = layout.attachment.left;
             const int y = draw->rcItem.top + std::max(0, (row_height - height) / 2);
             CDC memory;
             if (memory.CreateCompatibleDC(draw->hDC)) {
-                ScopedGdiObjectSelection bitmap(memory.m_hDC, thumbnail->second.handle);
+                ScopedGdiObjectSelection bitmap(memory.m_hDC, thumbnail->second.bitmap.handle);
                 if (bitmap.IsSelected()) {
                     ::BitBlt(draw->hDC, x, y, width, height, memory.m_hDC, 0, 0, SRCCOPY);
                 }

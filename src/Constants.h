@@ -2,6 +2,7 @@
 
 #include "PlatformConfig.h"
 #include "Version.h"
+#include <cstddef>
 #include <cstdint>
 
 // ============================================================================
@@ -27,6 +28,7 @@ namespace AppConstants {
     constexpr UINT kStorageWorkerResultMessage = WM_APP + 5;
     constexpr UINT kUpdateCheckerResultMessage = WM_APP + 6;
     constexpr UINT kThumbnailWorkerResultMessage = WM_APP + 11;
+    constexpr UINT kThumbnailViewportMessage = WM_APP + 12;
     constexpr UINT kInstallerShutdownMessage = WM_APP + 8;
     constexpr UINT kOpenHotkeyMessage = WM_APP + 9;
     constexpr UINT kCaptureHotkeyMessage = WM_APP + 10;
@@ -70,6 +72,11 @@ namespace AppConstants {
     // UI 尺寸常量
     // ========================================================================
     namespace UI {
+        constexpr int kThumbnailMaximumWidth = 320;
+        constexpr std::size_t kThumbnailCacheCount = 64;
+        constexpr std::size_t kThumbnailCacheBytes = 4 * 1024 * 1024;
+        constexpr std::size_t kThumbnailRecentCount = 8;
+        constexpr std::size_t kThumbnailInFlightCount = 2;
         constexpr int kFooterButtonCount = 4;
         constexpr int kHistoryItemHeight = 22;
         constexpr int kMinimumPopupWidth = 320;
