@@ -18,6 +18,7 @@
 #include <string_view>
 #include <vector>
 #include <unordered_map>
+#include <unordered_set>
 
 #include "HistoryRenderer.h"
 #include "HistoryListControls.h"
@@ -82,6 +83,7 @@ public:
         MESSAGE_HANDLER(WM_CLIPBOARDUPDATE, OnClipboardUpdate)
         MESSAGE_HANDLER(AppConstants::kPreviewWorkerResultMessage, OnPreviewWorkerResult)
         MESSAGE_HANDLER(AppConstants::kThumbnailWorkerResultMessage, OnThumbnailWorkerResult)
+        MESSAGE_HANDLER(AppConstants::kThumbnailViewportMessage, OnThumbnailViewport)
         MESSAGE_HANDLER(AppConstants::kStorageWorkerResultMessage, OnStorageWorkerResult)
         MESSAGE_HANDLER(AppConstants::kUpdateCheckerResultMessage, OnUpdateCheckerResult)
         COMMAND_HANDLER(IDC_HISTORY_SEARCH, EN_CHANGE, OnSearchChanged)
@@ -172,6 +174,8 @@ private:
     void RefreshHistory(std::wstring_view query);
     void ApplyHistoryItems(std::wstring query, std::vector<ClipboardItem> items);
     void LoadImageThumbnails();
+    void ScheduleThumbnailViewport();
+    void ResetImageThumbnails();
     void ApplyDeferredHistoryResult();
     void ApplyHistoryVisibility();
     void SetHistorySearchVisible(bool visible);
@@ -280,6 +284,7 @@ private:
     LRESULT OnClipboardUpdate(UINT, WPARAM, LPARAM, BOOL& handled);
     LRESULT OnPreviewWorkerResult(UINT, WPARAM, LPARAM, BOOL& handled);
     LRESULT OnThumbnailWorkerResult(UINT, WPARAM, LPARAM, BOOL& handled);
+    LRESULT OnThumbnailViewport(UINT, WPARAM, LPARAM, BOOL& handled);
     LRESULT OnStorageWorkerResult(UINT, WPARAM, LPARAM, BOOL& handled);
     LRESULT OnUpdateCheckerResult(UINT, WPARAM, LPARAM, BOOL& handled);
     LRESULT OnDestroy(UINT, WPARAM, LPARAM, BOOL&);
@@ -352,8 +357,26 @@ private:
         std::vector<ClipboardItem> items;
     };
     std::optional<DeferredHistoryResult> m_deferredHistoryResult;
+    struct ThumbnailVersion {
+        sqlite3_int64 copied_at;
+        int copy_count;
+        bool operator==(const ThumbnailVersion &) const = default;
+    };
+    std::unordered_set<sqlite3_int64> m_thumbnailFailures;
+    struct ThumbnailRow {
+        CListBox *list;
+        int row;
+        size_t item_index;
+    };
+    std::unordered_map<sqlite3_int64, ThumbnailRow> m_thumbnailRows;
     std::unordered_map<sqlite3_int64, std::uint64_t> m_thumbnailRequests;
+    std::uint64_t m_nextThumbnailRequest = 0;
     std::uint64_t m_thumbnailGeneration = 0;
+    UINT m_thumbnailDpi = 0;
+    UINT m_thumbnailHeight = 0;
+    bool m_thumbnailViewportPosted = false;
+    int m_thumbnailPinsTop = LB_ERR;
+    int m_thumbnailHistoryTop = LB_ERR;
 
     // Layout
     SearchHeaderLayout::Geometry m_searchHeader{};

@@ -43,9 +43,9 @@ public:
     bool UpdateFonts(UINT dpi);
     void Shutdown();
     void PrepareHistory(const std::vector<ClipboardItem> &items);
-    void SetImageThumbnails(std::unordered_map<sqlite3_int64, PreviewBitmap> thumbnails);
-    void SetImageThumbnail(sqlite3_int64 id, PreviewBitmap thumbnail);
+    void SetImageThumbnail(const ClipboardItem &item, PreviewBitmap thumbnail);
     const PreviewBitmap* ImageThumbnail(sqlite3_int64 id) const noexcept;
+    void TrimImageThumbnails(const std::vector<sqlite3_int64> &nearby, size_t visible_count, bool keep_recent);
     void ClearImageThumbnails() noexcept;
     bool ApplyLoadedIcons();
     // Drawing operations
@@ -121,6 +121,13 @@ private:
         std::list<std::wstring>::iterator lru;
     };
 
+    struct ImageThumbnailEntry {
+        PreviewBitmap bitmap;
+        sqlite3_int64 copied_at;
+        int copy_count;
+        std::uint64_t last_used = 0;
+    };
+
     AppSettings& m_settings;
     HWND m_owner = nullptr;
 
@@ -141,7 +148,8 @@ private:
     std::atomic<bool> m_iconPosted{false};
     std::jthread m_iconThread;
     std::unordered_map<sqlite3_int64, FittedLine> m_fittedLines;
-    std::unordered_map<sqlite3_int64, PreviewBitmap> m_imageThumbnails;
+    std::unordered_map<sqlite3_int64, ImageThumbnailEntry> m_imageThumbnails;
+    std::uint64_t m_thumbnailUseTick = 0;
     std::vector<int> m_unpinnedShortcutNumbers;
     std::wstring m_highlightQuery;
     SearchMode m_highlightMode = SearchMode::Exact;

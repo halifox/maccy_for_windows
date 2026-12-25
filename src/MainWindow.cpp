@@ -1072,57 +1072,193 @@ void MainWindow::ApplyDeferredHistoryResult() {
     ApplyHistoryItems(std::move(result.query), std::move(result.items));
 }
 
-void MainWindow::LoadImageThumbnails() {
-    const std::uint64_t generation = ++m_thumbnailGeneration;
+void MainWindow::ScheduleThumbnailViewport() {
+    if (!m_thumbnailViewportPosted && !m_exiting && m_hWnd != nullptr) {
+        m_thumbnailViewportPosted = PostMessage(AppConstants::kThumbnailViewportMessage) != FALSE;
+    }
+}
+
+void MainWindow::ResetImageThumbnails() {
+    ++m_thumbnailGeneration;
+    m_thumbnailRows.clear();
     m_thumbnailRequests.clear();
+    m_thumbnailFailures.clear();
     m_historyRenderer.ClearImageThumbnails();
-    for (const ClipboardItem &item : m_items) {
-        if (!item.has_image || item.has_files) {
+}
+
+void MainWindow::LoadImageThumbnails() {
+    if (m_loadingList || m_exiting) {
+        return;
+    }
+    using namespace AppConstants::UI;
+    const UINT dpi = UiFont::DpiForWindow(m_hWnd);
+    const UINT height = static_cast<UINT>(std::clamp(
+        SearchHeaderLayout::Scale(m_settings.image_max_height, dpi), 1,
+        static_cast<int>(kThumbnailCacheBytes / (4 * kThumbnailMaximumWidth))
+    ));
+    if (dpi != m_thumbnailDpi || height != m_thumbnailHeight) {
+        ResetImageThumbnails();
+        m_thumbnailDpi = dpi;
+        m_thumbnailHeight = height;
+    }
+
+    std::vector<ThumbnailRow> visible;
+    std::vector<ThumbnailRow> prefetch;
+    m_thumbnailPinsTop = m_historyListControls.PinsListWindow().m_hWnd != nullptr
+        ? m_historyListControls.PinsListWindow().GetTopIndex() : LB_ERR;
+    m_thumbnailHistoryTop = m_historyListControls.HistoryListWindow().m_hWnd != nullptr
+        ? m_historyListControls.HistoryListWindow().GetTopIndex() : LB_ERR;
+    for (CListBox *list : {&m_historyListControls.PinsListWindow(), &m_historyListControls.HistoryListWindow()}) {
+        if (list->m_hWnd == nullptr) {
             continue;
         }
-        const sqlite3_int64 id = item.id;
-        const std::uint64_t request = ++m_thumbnailRequests[id];
+        const int count = list->GetCount();
+        RECT client{};
+        list->GetClientRect(&client);
+        const int screen = client.bottom - client.top;
+        if (count <= 0 || screen <= 0) {
+            continue;
+        }
+        const int top = m_popupVisible ? std::clamp(list->GetTopIndex(), 0, count - 1) : 0;
+        const auto append = [&](std::vector<ThumbnailRow> &rows, int row) {
+            const auto index = static_cast<size_t>(list->GetItemData(row));
+            if (index < m_items.size() && m_items[index].has_image && !m_items[index].has_files) {
+                rows.push_back({list, row, index});
+            }
+        };
+        int row = top;
+        int pixels = 0;
+        for (; row < count && pixels < screen; ++row) {
+            append(visible, row);
+            pixels += std::max(1, list->GetItemHeight(row));
+        }
+        if (!m_popupVisible) {
+            continue;
+        }
+        for (; row < count && pixels < 3 * screen; ++row) {
+            append(prefetch, row);
+            pixels += std::max(1, list->GetItemHeight(row));
+        }
+        pixels = 0;
+        for (row = top - 1; row >= 0 && pixels < screen; --row) {
+            append(prefetch, row);
+            pixels += std::max(1, list->GetItemHeight(row));
+        }
+    }
+    const size_t visible_rows = visible.size();
+    visible.insert(visible.end(), prefetch.begin(), prefetch.end());
+
+    m_thumbnailRows.clear();
+    std::vector<sqlite3_int64> nearby;
+    size_t reserved = 0;
+    size_t visible_count = 0;
+    for (size_t i = 0; i < visible.size(); ++i) {
+        const auto &row = visible[i];
+        const auto &item = m_items[row.item_index];
+        if (m_thumbnailFailures.contains(item.id)) {
+            continue;
+        }
+        const auto *bitmap = m_historyRenderer.ImageThumbnail(item.id);
+        const size_t cost = bitmap != nullptr
+            ? static_cast<size_t>(bitmap->width) * bitmap->height * 4
+            : static_cast<size_t>(kThumbnailMaximumWidth) * height * 4;
+        // Reserve room for pending results so evicted rows do not decode in a loop.
+        if (i >= visible_rows && (nearby.size() >= kThumbnailCacheCount ||
+            reserved + cost > kThumbnailCacheBytes)) {
+            break;
+        }
+        if (m_thumbnailRows.emplace(item.id, row).second) {
+            reserved += cost;
+            nearby.push_back(item.id);
+            visible_count += i < visible_rows;
+        }
+    }
+    m_historyRenderer.TrimImageThumbnails(nearby, visible_count, m_popupVisible);
+
+    for (const auto id : nearby) {
+        if (m_thumbnailRequests.size() >= kThumbnailInFlightCount) {
+            break;
+        }
+        if (m_historyRenderer.ImageThumbnail(id) != nullptr || m_thumbnailRequests.contains(id)) {
+            continue;
+        }
+        const auto &item = m_items[m_thumbnailRows.at(id).item_index];
+        const ThumbnailVersion version{item.copied_at, item.copy_count};
+        const auto request = ++m_nextThumbnailRequest;
+        const auto generation = m_thumbnailGeneration;
+        m_thumbnailRequests.emplace(id, request);
+        const auto current_item = [this, id, request, generation, version, dpi, height]() -> const ClipboardItem * {
+            const auto pending = m_thumbnailRequests.find(id);
+            const auto row = m_thumbnailRows.find(id);
+            if (m_exiting || m_loadingList || m_hWnd == nullptr || !IsWindow() ||
+                generation != m_thumbnailGeneration || height != m_thumbnailHeight ||
+                dpi != UiFont::DpiForWindow(m_hWnd) || pending == m_thumbnailRequests.end() ||
+                pending->second != request || row == m_thumbnailRows.end() ||
+                row->second.item_index >= m_items.size()) {
+                return nullptr;
+            }
+            const auto &candidate = m_items[row->second.item_index];
+            return candidate.id == id && candidate.has_image && !candidate.has_files &&
+                version == ThumbnailVersion{candidate.copied_at, candidate.copy_count} ? &candidate : nullptr;
+        };
+        const auto finish = [this, id, request](bool failed) {
+            const auto pending = m_thumbnailRequests.find(id);
+            if (pending == m_thumbnailRequests.end() || pending->second != request) {
+                return;
+            }
+            m_thumbnailRequests.erase(pending);
+            if (failed) {
+                m_thumbnailFailures.insert(id);
+            }
+            ScheduleThumbnailViewport();
+        };
         m_storage.GetItemAsync(id, PayloadMode::Preview,
-            [this, id, request, generation](std::optional<ClipboardItem> loaded, std::string) {
-                const auto current = [this, id, request, generation]() {
-                    const auto it = m_thumbnailRequests.find(id);
-                    return !m_exiting && generation == m_thumbnailGeneration &&
-                        it != m_thumbnailRequests.end() && it->second == request &&
-                        m_hWnd != nullptr && IsWindow();
-                };
-                if (!current() || !loaded.has_value()) {
+            [this, id, generation, height, version, current_item, finish](std::optional<ClipboardItem> loaded, std::string) {
+                if (current_item() == nullptr) {
+                    finish(false);
                     return;
                 }
-                const UINT dpi = UiFont::DpiForWindow(m_hWnd);
+                if (!loaded || loaded->id != id || !loaded->has_image || loaded->has_files ||
+                    version != ThumbnailVersion{loaded->copied_at, loaded->copy_count}) {
+                    finish(true);
+                    return;
+                }
+                // Every request in this batch uses one worker generation. A newer
+                // generation can clear queued jobs only after their tokens are reset.
                 m_thumbnailWorker.Submit(
-                    ThumbnailWorker::Request{
-                        id,
-                        generation,
-                        std::move(*loaded),
-                        320,
-                        static_cast<UINT>(std::max(
-                            1,
-                            SearchHeaderLayout::Scale(m_settings.image_max_height, dpi)
-                        ))
-                    },
-                    [this, id, request](sqlite3_int64 result_id, std::uint64_t result_generation,
-                                        std::optional<PreviewBitmap> bitmap) {
-                        const auto it = m_thumbnailRequests.find(result_id);
-                        if (m_exiting || result_id != id ||
-                            result_generation != m_thumbnailGeneration ||
-                            it == m_thumbnailRequests.end() || it->second != request ||
-                            m_hWnd == nullptr || !IsWindow() || !bitmap.has_value() ||
-                            bitmap->handle == nullptr) {
+                    ThumbnailWorker::Request{id, generation, std::move(*loaded), kThumbnailMaximumWidth, height},
+                    [this, id, generation, height, current_item, finish](
+                        sqlite3_int64 result_id, std::uint64_t result_generation, std::optional<PreviewBitmap> bitmap
+                    ) {
+                        const auto *candidate = current_item();
+                        if (candidate == nullptr || result_id != id || result_generation != generation) {
+                            finish(false);
                             return;
                         }
-                        // Decoder already returns a DIB section. Keep it off this thread
-                        // so a finished image does not stall scrolling.
-                        m_historyRenderer.SetImageThumbnail(result_id, std::move(*bitmap));
-                        m_historyListControls.UpdateItemHeight(result_id);
+                        if (!bitmap || bitmap->handle == nullptr || bitmap->width <= 0 || bitmap->height <= 0 ||
+                            bitmap->width > kThumbnailMaximumWidth || static_cast<UINT>(bitmap->height) > height) {
+                            finish(true);
+                            return;
+                        }
+                        m_historyRenderer.SetImageThumbnail(*candidate, std::move(*bitmap));
+                        const auto &row = m_thumbnailRows.at(id);
+                        RECT rect{};
+                        if (row.list->GetItemData(row.row) == row.item_index &&
+                            row.list->GetItemRect(row.row, &rect) != LB_ERR) {
+                            row.list->InvalidateRect(&rect, FALSE);
+                        }
+                        finish(false);
                     }
                 );
             });
     }
+}
+
+LRESULT MainWindow::OnThumbnailViewport(UINT, WPARAM, LPARAM, BOOL &handled) {
+    handled = TRUE;
+    m_thumbnailViewportPosted = false;
+    LoadImageThumbnails();
+    return 0;
 }
 
 void MainWindow::ApplyHistoryItems(
@@ -1138,18 +1274,11 @@ void MainWindow::ApplyHistoryItems(
             ? m_keyboardHandler.GetActiveItemId() : 0;
         const int previousIndex = m_keyboardHandler.GetActiveItemIndex();
         const bool previewOpen = IsPreviewVisible();
-        const std::wstring ownedQuery = query;
-        m_items = std::move(items);
-        m_historyRenderer.PrepareHistory(m_items);
-        LoadImageThumbnails();
-
         KillTimer(AppConstants::Timer::kPreview);
         m_previewCandidateId = 0;
         m_keyboardHandler.ClearHistoryHover();
-        m_searchQuery = ownedQuery;
 
         m_loadingList = true;
-        std::unordered_map<HWND, std::vector<int>> pending_rows;
         for (CListBox* list : {
                  &m_historyListControls.HistoryListWindow(),
                  &m_historyListControls.PinsListWindow()
@@ -1158,8 +1287,12 @@ void MainWindow::ApplyHistoryItems(
                 continue;
             }
             list->SetRedraw(FALSE);
-            list->ResetContent();
         }
+        m_historyListControls.ReplaceItems(std::move(items));
+        m_searchQuery = std::move(query);
+        m_historyRenderer.PrepareHistory(m_items);
+        // ResetContent used to start selection from the first visible row.
+        m_historyListControls.ResetScrollPositions();
 
         int selected = -1;
         for (size_t index = 0; index < m_items.size(); ++index) {
@@ -1169,14 +1302,6 @@ void MainWindow::ApplyHistoryItems(
                 : m_historyListControls.HistoryListWindow();
             if (list.m_hWnd == nullptr) {
                 continue;
-            }
-            const std::wstring display = m_historyRenderer.DisplayText(item);
-            std::vector<int> &pending = pending_rows[list.m_hWnd];
-            pending.push_back(static_cast<int>(index));
-            m_historyListControls.SetPendingMeasureItems(list.m_hWnd, pending);
-            const int row = list.AddString(display.c_str());
-            if (row != LB_ERR) {
-                list.SetItemData(row, static_cast<DWORD_PTR>(index));
             }
             if (item.id == previous) {
                 selected = static_cast<int>(index);
@@ -1188,7 +1313,7 @@ void MainWindow::ApplyHistoryItems(
                 selected = std::clamp(previousIndex, 0, static_cast<int>(m_items.size()) - 1);
             } else {
                 selected = 0;
-                if (ownedQuery.empty()) {
+                if (m_searchQuery.empty()) {
                     const auto it = std::find_if(
                         m_items.begin(),
                         m_items.end(),
@@ -1223,12 +1348,8 @@ void MainWindow::ApplyHistoryItems(
             m_historyListControls.ResetScrollPositions();
             m_resetHistoryListOnOpen = false;
         }
-        for (CListBox* list : {
-                 &m_historyListControls.HistoryListWindow(),
-                 &m_historyListControls.PinsListWindow()
-             }) {
-            m_historyListControls.SetPendingMeasureItems(list->m_hWnd, {});
-        }
+        m_thumbnailFailures.clear();
+        LoadImageThumbnails();
         if (previewOpen && m_keyboardHandler.GetActiveItemId()) {
             ShowPreviewForItem(m_keyboardHandler.GetActiveItemId());
         } else if (!m_keyboardHandler.GetActiveItemId()) {
@@ -1680,6 +1801,7 @@ void MainWindow::ClearHistory(bool all) {
         );
         return;
     }
+    ResetImageThumbnails();
     if (clear_clipboard && !m_applicationController.ClearClipboard()) {
         ShowRuntimeError(
             m_hWnd,
@@ -1865,6 +1987,7 @@ void MainWindow::HideMainWindow() {
     m_popupVisible = false;
     HidePreview();
     ShowWindow(SW_HIDE);
+    ScheduleThumbnailViewport();
 }
 
 void MainWindow::DismissPopup() {
@@ -1993,9 +2116,9 @@ std::uint32_t MainWindow::ApplySettings(
 
     const bool previousChanged = previous.image_max_height != m_settings.image_max_height;
     if (previousChanged) {
-        m_historyRenderer.ClearImageThumbnails();
+        ResetImageThumbnails();
         m_historyListControls.SetImageMaxHeight(m_settings.image_max_height);
-        LoadImageThumbnails();
+        ScheduleThumbnailViewport();
     }
 
     const bool previewTipChanged = !SameHotKey(previous.preview_hotkey, m_settings.preview_hotkey);
@@ -2190,11 +2313,13 @@ LRESULT MainWindow::OnSize(UINT, WPARAM, LPARAM, BOOL& handled) {
     handled = TRUE;
     LayoutHistoryControls();
     RepositionPreviewWindow();
+    ScheduleThumbnailViewport();
     return 0;
 }
 
 LRESULT MainWindow::OnDpiChanged(UINT, WPARAM wParam, LPARAM lParam, BOOL& handled) {
     handled = TRUE;
+    ResetImageThumbnails();
     if (m_historyRenderer.UpdateFonts(HIWORD(wParam))) {
         ApplyHistoryFonts();
     }
@@ -2204,8 +2329,8 @@ LRESULT MainWindow::OnDpiChanged(UINT, WPARAM wParam, LPARAM lParam, BOOL& handl
                      suggested->right - suggested->left, suggested->bottom - suggested->top,
                      SWP_NOZORDER | SWP_NOACTIVATE);
     }
-    LoadImageThumbnails();
     LayoutHistoryControls();
+    ScheduleThumbnailViewport();
     RedrawHistoryLists();
     RedrawFooterButtons();
     return 0;
@@ -2361,6 +2486,14 @@ LRESULT MainWindow::OnDrawItem(UINT, WPARAM, LPARAM lParam, BOOL& handled) {
         m_historyRenderer.DrawMenuButton(draw, m_keyboardHandler.GetActiveFooter(), FooterButtons());
         handled = TRUE;
         return 0;
+    }
+    if (draw && draw->CtlType == ODT_LISTBOX && !m_loadingList && m_popupVisible && !m_thumbnailViewportPosted) {
+        const auto &history = m_historyListControls.HistoryListWindow();
+        const auto &pins = m_historyListControls.PinsListWindow();
+        if ((draw->hwndItem == history.m_hWnd && history.GetTopIndex() != m_thumbnailHistoryTop) ||
+            (draw->hwndItem == pins.m_hWnd && pins.GetTopIndex() != m_thumbnailPinsTop)) {
+            ScheduleThumbnailViewport();
+        }
     }
     handled = FALSE;
     return 0;
@@ -2740,6 +2873,7 @@ void MainWindow::ShowMainWindow(PopupPosition popup_position) {
     ShowWindow(SW_SHOW);
     ApplyPendingState();
     m_historyListControls.ResetScrollPositions();
+    ScheduleThumbnailViewport();
     ForceForeground(m_hWnd);
     FocusPopupForTyping();
     // The opening click's button-down already passed the hook chain (tray
