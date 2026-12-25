@@ -101,11 +101,13 @@ private:
     struct QueuedJob {
         Job run;
         std::size_t snapshot_bytes;
+        bool search;
     };
 
-    void Enqueue(Job job, std::size_t snapshot_bytes = 0);
+    void Enqueue(Job job, std::size_t snapshot_bytes = 0,
+                 std::optional<std::stop_source> search_stop = std::nullopt);
     void ThreadMain(std::stop_token stop_token, std::promise<void> ready);
-    void PostUi(std::function<void()> callback);
+    void PostUi(std::function<void()> callback, std::stop_token request_stop = {});
 
     template <typename Function>
     auto Invoke(Function function) -> std::invoke_result_t<Function, Database &> {
@@ -138,10 +140,10 @@ private:
     bool m_started = false;
     std::atomic<bool> m_stopping{false};
 
-    std::atomic<HWND> m_uiWindow{nullptr};
     std::mutex m_callbackMutex;
-    std::deque<std::function<void()>> m_uiCallbacks;
+    HWND m_uiWindow = nullptr;
+    std::uint64_t m_uiWindowVersion = 0;
+    std::vector<std::function<void()>> m_uiCallbacks;
 
-    std::mutex m_searchMutex;
     std::stop_source m_searchStop;
 };

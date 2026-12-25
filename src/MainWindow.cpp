@@ -1343,19 +1343,16 @@ void MainWindow::ApplyHistoryItems(
         m_searchQuery = std::move(query);
         m_historyRenderer.PrepareHistory(m_items);
         // ResetContent used to start selection from the first visible row.
-        m_historyListControls.ResetScrollPositions();
+        if (!m_resetHistoryListOnOpen) {
+            m_historyListControls.ResetScrollPositions();
+        }
 
         int selected = -1;
-        for (size_t index = 0; index < m_items.size(); ++index) {
-            const auto& item = m_items[index];
-            CListBox& list = item.pinned
-                ? m_historyListControls.PinsListWindow()
-                : m_historyListControls.HistoryListWindow();
-            if (list.m_hWnd == nullptr) {
-                continue;
-            }
-            if (item.id == previous) {
-                selected = static_cast<int>(index);
+        if (previous != 0) {
+            const auto it = std::find_if(m_items.begin(), m_items.end(),
+                [previous](const ClipboardItem &item) { return item.id == previous; });
+            if (it != m_items.end()) {
+                selected = static_cast<int>(it - m_items.begin());
             }
         }
 
@@ -2157,9 +2154,8 @@ void MainWindow::ApplyPendingState() {
     if (m_popupVisible && (updates & AppConstants::UiUpdate::kHistory) != 0) {
         RefreshHistory(m_search.m_hWnd != nullptr ? ReadWindowText(m_search) : m_searchQuery);
     }
-    // Rebuilding either history list can change the pinned/history section
-    // counts, so its geometry must be recalculated together with the data.
-    if (m_dialogInitialized && (updates & (AppConstants::UiUpdate::kHistory | AppConstants::UiUpdate::kLayout)) != 0) {
+    // Search results update their geometry when the new rows are committed.
+    if (m_dialogInitialized && (updates & AppConstants::UiUpdate::kLayout) != 0) {
         ApplyHistoryVisibility();
     }
     if ((updates & AppConstants::UiUpdate::kTray) != 0) {

@@ -930,7 +930,19 @@ std::vector<ClipboardItem> Database::SearchHistory(
 
     const bool use_fts = HasThreeCodePoints(query);
     const auto version = search_mode == 0 && !query.empty() ? ReadMetadataVersion() : std::nullopt;
-    const std::wstring lower_query = search_mode == 2 ? std::wstring{} : ClipboardRules::Lower(query);
+    const char *locale = query.empty() || search_mode == 2 ? nullptr : std::setlocale(LC_CTYPE, nullptr);
+    const bool c_locale = locale && std::strcmp(locale, "C") == 0;
+    const auto lower = [c_locale](wchar_t character) -> wchar_t {
+        if (c_locale && character <= 0x7f) {
+            return character >= L'A' && character <= L'Z' ? character + (L'a' - L'A') : character;
+        }
+        return static_cast<wchar_t>(::towlower(character));
+    };
+    std::wstring lower_query;
+    if (search_mode != 2) {
+        lower_query.resize(query.size());
+        std::transform(query.begin(), query.end(), lower_query.begin(), lower);
+    }
     const auto trigram_at = [](std::wstring_view text, size_t i) {
         return TrigramHash(text[i - 2], text[i - 1], text[i], kMetadataTrigramBits);
     };
@@ -951,14 +963,20 @@ std::vector<ClipboardItem> Database::SearchHistory(
 
     // Empty display queries can skip preview materialization inside SQLite.
     const bool omit_display_preview = query.empty() && display_image_placeholder.has_value();
-    std::string sql = "SELECT id, title, ";
-    sql += omit_display_preview
-        ? "CASE WHEN title <> '' AND title <> ?1 THEN NULL ELSE substr(preview, 1, 4096) END"
-        : "substr(preview, 1, 4096)";
-    sql += ", application, COALESCE(pin, ''), pinned, "
-        "first_copied_at, copied_at, copy_count, has_text, has_image, has_files "
-        "FROM history_items";
+    const auto select_metadata = [](bool omit_preview) {
+        std::string sql = "SELECT id, title, ";
+        sql += omit_preview
+            ? "CASE WHEN title <> '' AND title <> ?2 THEN NULL ELSE substr(preview, 1, 4096) END"
+            : "substr(preview, 1, 4096)";
+        sql += ", application, COALESCE(pin, ''), pinned, "
+            "first_copied_at, copied_at, copy_count, has_text, has_image, has_files "
+            "FROM history_items";
+        return sql;
+    };
 
+    const auto needs_preview = [&](const ClipboardItem &item) {
+        return !display_image_placeholder || item.title.empty() || item.title == *display_image_placeholder;
+    };
     const auto sortAndLoad = [&](std::vector<ClipboardItem> &items, bool fuzzyResults) {
         std::stable_sort(items.begin(), items.end(), [sort_by, pins_at_bottom, fuzzyResults](const auto &lhs, const auto &rhs) {
             if (lhs.pinned != rhs.pinned) {
@@ -978,10 +996,6 @@ std::vector<ClipboardItem> Database::SearchHistory(
         });
         for (auto &item : items) {
             if (cancelled()) return false;
-            if (!query.empty() && display_image_placeholder && !item.title.empty() &&
-                item.title != *display_image_placeholder) {
-                std::wstring{}.swap(item.preview);
-            }
             LoadPayload(item, PayloadMode::Metadata);
         }
         return true;
@@ -991,8 +1005,11 @@ std::vector<ClipboardItem> Database::SearchHistory(
         std::vector<ClipboardItem> matches;
         matches.reserve(ids.size());
         if (!ids.empty()) {
-            const auto by_id = sql + " WHERE id = ?1;";
+            const auto by_id = select_metadata(display_image_placeholder.has_value()) + " WHERE id = ?1;";
             Statement statement(m_db, by_id.c_str());
+            if (display_image_placeholder) {
+                BindText16(m_db, statement.get(), 2, *display_image_placeholder);
+            }
             for (const auto id : ids) {
                 if (cancelled()) return {};
                 CheckSqliteResult(m_db, sqlite3_bind_int64(statement.get(), 1, id), "Unable to bind item id");
@@ -1015,10 +1032,10 @@ std::vector<ClipboardItem> Database::SearchHistory(
 
     std::vector<ClipboardItem> all;
     {
-        sql += " ORDER BY id DESC;";
+        const auto sql = select_metadata(omit_display_preview) + " ORDER BY id DESC;";
         Statement statement(m_db, sql.c_str());
         if (omit_display_preview) {
-            BindText16(m_db, statement.get(), 1, *display_image_placeholder);
+            BindText16(m_db, statement.get(), 2, *display_image_placeholder);
         }
         while (true) {
             if (cancelled()) return {};
@@ -1063,7 +1080,9 @@ std::vector<ClipboardItem> Database::SearchHistory(
     };
 
     std::vector<size_t> selected;
-    selected.reserve(all.size());
+    if (search_mode != 0) {
+        selected.reserve(all.size());
+    }
     const auto selectExact = [&]() {
         std::wstring lower_text;
         const auto containsExact = [&](std::wstring_view text, bool collect = false) {
@@ -1072,8 +1091,10 @@ std::vector<ClipboardItem> Database::SearchHistory(
             }
             lower_text.resize(text.size());
             for (size_t i = 0; i < text.size(); ++i) {
-                lower_text[i] = static_cast<wchar_t>(::towlower(text[i]));
-                if (collect && i >= 2) {
+                lower_text[i] = lower(text[i]);
+                // Consecutive trigrams are equal only in a run of the same character.
+                if (collect && i >= 2 && (i == 2 || lower_text[i] != lower_text[i - 1] ||
+                    lower_text[i] != lower_text[i - 2] || lower_text[i] != lower_text[i - 3])) {
                     m_metadataTrigrams.set(trigram_at(lower_text, i));
                 }
             }
@@ -1101,20 +1122,35 @@ std::vector<ClipboardItem> Database::SearchHistory(
                 return;
             }
         }
+        size_t retained = 0;
         for (size_t index = 0; index < all.size(); ++index) {
             if (cancelled()) {
                 return;
             }
-            const ClipboardItem &item = all[index];
+            ClipboardItem &item = all[index];
             const bool title_matches = containsExact(item.title, build_filter);
             const bool preview_matches = (build_filter || !title_matches) &&
                 containsExact(item.preview, build_filter);
             const bool matches_payload = use_fts
                 ? indexed_ids.contains(item.id)
                 : document_matches[index] != 0;
-            if (title_matches || preview_matches || matches_payload) {
+            const bool matches = title_matches || preview_matches || matches_payload;
+            if (search_mode == 0) {
+                if (!matches || !needs_preview(item)) {
+                    std::wstring{}.swap(item.preview);
+                }
+                if (matches) {
+                    if (retained != index) {
+                        all[retained] = std::move(item);
+                    }
+                    ++retained;
+                }
+            } else if (matches) {
                 selected.push_back(index);
             }
+        }
+        if (search_mode == 0) {
+            all.resize(retained);
         }
     };
     const auto selectRegex = [&]() {
@@ -1191,6 +1227,13 @@ std::vector<ClipboardItem> Database::SearchHistory(
 
     if (search_mode == 0) {
         selectExact();
+        if (cancelled() || !sortAndLoad(all, false)) {
+            return {};
+        }
+        if (build_filter && version == ReadMetadataVersion() && !cancelled()) {
+            m_metadataVersion = version;
+        }
+        return all;
     } else if (search_mode == 1) {
         selectFuzzy();
     } else if (search_mode == 2) {
@@ -1211,14 +1254,15 @@ std::vector<ClipboardItem> Database::SearchHistory(
         if (cancelled()) {
             return {};
         }
-        filtered.push_back(std::move(all[index]));
+        auto &item = all[index];
+        if (!needs_preview(item)) {
+            std::wstring{}.swap(item.preview);
+        }
+        filtered.push_back(std::move(item));
     }
 
     if (cancelled() || !sortAndLoad(filtered, fuzzyResults)) {
         return {};
-    }
-    if (build_filter && version == ReadMetadataVersion() && !cancelled()) {
-        m_metadataVersion = version;
     }
     return filtered;
 }

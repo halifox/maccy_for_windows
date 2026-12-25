@@ -79,7 +79,12 @@ protected:
 private:
     CListBox &CurrentHistoryList() noexcept;
     bool IsConfigured() const noexcept;
-    int HeightForItem(HWND list, const ClipboardItem *item) const noexcept;
+    struct RowHeights {
+        int text;
+        int image;
+        int ForItem(const ClipboardItem *item) const noexcept;
+    };
+    RowHeights HeightsForDpi(UINT dpi) const noexcept;
 
     LRESULT OnHistoryListMouseMove(UINT, WPARAM, LPARAM lParam, BOOL &handled);
     LRESULT OnHistoryListMouseLeave(UINT, WPARAM, LPARAM, BOOL &handled);
@@ -112,5 +117,5 @@ private:
     bool m_refreshAfterWheel = false;
     UINT m_itemHeightDpi = 0;
     HWND m_measuringList = nullptr;
-    const ClipboardItem *m_measuringItem = nullptr;
+    int m_measuringHeight = 0;
 };

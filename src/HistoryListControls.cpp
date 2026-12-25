@@ -64,19 +64,18 @@ int HistoryListControls::RowHeightPixels(const CListBox &list, int row) const no
             item = &(*m_items)[index];
         }
     }
-    return HeightForItem(list.m_hWnd, item);
+    return HeightsForDpi(UiFont::DpiForWindow(list.m_hWnd)).ForItem(item);
 }
 
-int HistoryListControls::HeightForItem(HWND list, const ClipboardItem *item) const noexcept {
-    const UINT dpi = UiFont::DpiForWindow(list);
-    const int base_height = SearchHeaderLayout::Scale(AppConstants::UI::kHistoryItemHeight, dpi);
-    if (item == nullptr || !IsImageRow(*item)) {
-        return base_height;
-    }
+int HistoryListControls::RowHeights::ForItem(const ClipboardItem *item) const noexcept {
+    return item != nullptr && IsImageRow(*item) ? image : text;
+}
 
+HistoryListControls::RowHeights HistoryListControls::HeightsForDpi(UINT dpi) const noexcept {
+    const int base_height = SearchHeaderLayout::Scale(AppConstants::UI::kHistoryItemHeight, dpi);
     const int max_height = SearchHeaderLayout::Scale(m_imageMaxHeight, dpi);
     const int padding = SearchHeaderLayout::Scale(8, dpi);
-    return std::max(base_height, max_height + padding);
+    return {base_height, std::max(base_height, max_height + padding)};
 }
 
 void HistoryListControls::RefreshItemHeights() noexcept {
@@ -90,8 +89,9 @@ void HistoryListControls::RefreshItemHeights() noexcept {
 
 int HistoryListControls::TotalHeightPixels(const CListBox &list) const noexcept {
     int height = 0;
-    for (int row = 0; row < list.GetCount(); ++row) {
-        height += RowHeightPixels(list, row);
+    const int count = list.GetCount();
+    for (int row = 0; row < count; ++row) {
+        height += std::max(0, list.GetItemHeight(row));
     }
     return height;
 }
@@ -241,8 +241,15 @@ void HistoryListControls::ScrollWheel(CListBox &list, int delta) {
 
 void HistoryListControls::UpdateAllItemHeights() noexcept {
     for (CListBox *list : {&m_historyList, &m_pinsList}) {
-        for (int row = 0; row < list->GetCount(); ++row) {
-            list->SetItemHeight(row, static_cast<UINT>(RowHeightPixels(*list, row)));
+        if (list->m_hWnd == nullptr || m_items == nullptr) {
+            continue;
+        }
+        const RowHeights heights = HeightsForDpi(UiFont::DpiForWindow(list->m_hWnd));
+        int row = 0;
+        for (const auto &item : *m_items) {
+            if (item.pinned == (list == &m_pinsList)) {
+                list->SetItemHeight(row++, static_cast<UINT>(heights.ForItem(&item)));
+            }
         }
     }
 }
@@ -251,6 +258,7 @@ void HistoryListControls::ReplaceItems(std::vector<ClipboardItem> items) {
     struct ListUpdate {
         CListBox &list;
         std::vector<size_t> indices;
+        std::vector<size_t> old_indices;
         std::vector<std::wstring> inserted_text;
         int old_count = 0;
         int prefix = 0;
@@ -259,6 +267,11 @@ void HistoryListControls::ReplaceItems(std::vector<ClipboardItem> items) {
     };
     ListUpdate history{m_historyList};
     ListUpdate pins{m_pinsList};
+    // The unsorted native lists follow each section's order in the model.
+    for (size_t index = 0; index < m_items->size(); ++index) {
+        auto &update = (*m_items)[index].pinned ? pins : history;
+        update.old_indices.push_back(index);
+    }
     for (size_t index = 0; index < items.size(); ++index) {
         auto &update = items[index].pinned ? pins : history;
         update.indices.push_back(index);
@@ -267,17 +280,17 @@ void HistoryListControls::ReplaceItems(std::vector<ClipboardItem> items) {
     // Prepare both updates before touching the native lists so allocation failure
     // cannot leave their item data pointing into different versions of the history.
     for (ListUpdate *update : {&history, &pins}) {
-        auto &[list, indices, inserted_text, old_count, prefix, suffix, drop_last] = *update;
+        auto &[list, indices, old_indices, inserted_text, old_count, prefix, suffix, drop_last] = *update;
         if (list.m_hWnd == nullptr) {
             continue;
         }
         old_count = list.GetCount();
         const int new_count = static_cast<int>(indices.size());
         const auto matches = [&](int old_row, int new_row) {
-            const DWORD_PTR old_index = list.GetItemData(old_row);
-            if (old_index >= m_items->size()) {
+            if (static_cast<size_t>(old_count) != old_indices.size()) {
                 return false;
             }
+            const size_t old_index = old_indices[old_row];
             const auto &old_item = (*m_items)[old_index];
             const auto &new_item = items[indices[new_row]];
             return old_item.id == new_item.id &&
@@ -322,7 +335,7 @@ void HistoryListControls::ReplaceItems(std::vector<ClipboardItem> items) {
         throw std::runtime_error("Failed to update history list rows");
     };
     for (ListUpdate *update : {&history, &pins}) {
-        auto &[list, indices, inserted_text, old_count, prefix, suffix, drop_last] = *update;
+        auto &[list, indices, old_indices, inserted_text, old_count, prefix, suffix, drop_last] = *update;
         if (list.m_hWnd == nullptr) {
             continue;
         }
@@ -339,14 +352,14 @@ void HistoryListControls::ReplaceItems(std::vector<ClipboardItem> items) {
             }
         }
 
-        const auto set_index = [&](int row, size_t index) {
-            if (list.GetItemData(row) != index &&
+        const auto set_index = [&](int row, size_t old_index, size_t index) {
+            if (old_index != index &&
                 list.SetItemData(row, static_cast<DWORD_PTR>(index)) == LB_ERR) {
                 fail_update();
             }
         };
         for (int row = 0; row < prefix; ++row) {
-            set_index(row, indices[row]);
+            set_index(row, old_indices[row], indices[row]);
         }
 
         if (inserted_text.size() > 1) {
@@ -365,22 +378,23 @@ void HistoryListControls::ReplaceItems(std::vector<ClipboardItem> items) {
             }
         }
 
+        const RowHeights heights = HeightsForDpi(UiFont::DpiForWindow(list.m_hWnd));
         int row = prefix;
         for (size_t offset = 0; offset < inserted_text.size(); ++offset) {
             const size_t index = indices[prefix + offset];
             m_measuringList = list.m_hWnd;
-            m_measuringItem = &items[index];
+            m_measuringHeight = heights.ForItem(&items[index]);
             const wchar_t *text = inserted_text[offset].c_str();
             const int inserted = suffix == 0 ? list.AddString(text) : list.InsertString(row, text);
             m_measuringList = nullptr;
-            m_measuringItem = nullptr;
             if (inserted != row || list.SetItemData(row, static_cast<DWORD_PTR>(index)) == LB_ERR) {
                 fail_update();
             }
             ++row;
         }
-        for (size_t index = indices.size() - suffix; index < indices.size(); ++index) {
-            set_index(row++, indices[index]);
+        for (int offset = 0; offset < suffix; ++offset) {
+            set_index(row, old_indices[old_count - suffix + offset], indices[row]);
+            ++row;
         }
     }
     *m_items = std::move(items);
@@ -630,8 +644,8 @@ LRESULT HistoryListControls::OnMeasureItem(UINT, WPARAM, LPARAM lParam, BOOL &ha
     handled = TRUE;
     CListBox &list = measure->CtlID == IDC_HISTORY_PINS ? m_pinsList : m_historyList;
     // During insertion the native row may still be missing or carry default item data.
-    measure->itemHeight = static_cast<UINT>(list.m_hWnd == m_measuringList && m_measuringItem != nullptr
-        ? HeightForItem(list.m_hWnd, m_measuringItem)
+    measure->itemHeight = static_cast<UINT>(list.m_hWnd == m_measuringList
+        ? m_measuringHeight
         : RowHeightPixels(list, static_cast<int>(measure->itemID)));
     return 0;
 }

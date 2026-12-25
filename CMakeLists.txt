@@ -231,6 +231,24 @@ if(MSVC)
 endif()
 add_test(NAME maccy_file_history_tests COMMAND maccy_file_history_tests)
 
+add_executable(maccy_storage_worker_tests
+        tests/StorageWorkerTests.cpp
+        src/ClipboardRules.cpp
+        src/Database.cpp
+        src/Localization.cpp
+        src/Localization.rc
+        src/Settings.cpp
+        src/StorageWorker.cpp
+)
+target_include_directories(maccy_storage_worker_tests PRIVATE "${MACCY_GENERATED_DIR}" "${MACCY_SOURCE_DIR}")
+target_compile_definitions(maccy_storage_worker_tests PRIVATE UNICODE _UNICODE)
+target_link_libraries(maccy_storage_worker_tests PRIVATE unofficial::sqlite3::sqlite3 user32 shell32)
+if(MSVC)
+    target_compile_options(maccy_storage_worker_tests PRIVATE /utf-8)
+endif()
+add_test(NAME maccy_storage_worker_tests COMMAND maccy_storage_worker_tests)
+set_tests_properties(maccy_storage_worker_tests PROPERTIES TIMEOUT 30)
+
 add_executable(maccy_search_benchmark EXCLUDE_FROM_ALL
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/SearchBenchmark.cpp"
         "${MACCY_SOURCE_DIR}/ClipboardRules.cpp"

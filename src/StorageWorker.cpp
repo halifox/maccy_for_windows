@@ -57,12 +57,9 @@ void StorageWorker::Stop() {
             return;
         }
         m_stopping = true;
-    }
-    m_uiWindow.store(nullptr, std::memory_order_release);
-    {
-        std::lock_guard lock(m_searchMutex);
         m_searchStop.request_stop();
     }
+    SetUiWindow(nullptr);
     m_thread.request_stop();
     m_jobCondition.notify_all();
     m_snapshotCondition.notify_all();
@@ -75,31 +72,44 @@ void StorageWorker::Stop() {
         m_snapshotBytes = 0;
         m_started = false;
     }
-    DrainUiCallbacks();
 }
 
 void StorageWorker::SetUiWindow(HWND window) noexcept {
-    m_uiWindow.store(window, std::memory_order_release);
-    if (window == nullptr) {
+    std::vector<std::function<void()>> discarded;
+    {
         std::lock_guard lock(m_callbackMutex);
-        m_uiCallbacks.clear();
+        if (window == m_uiWindow) {
+            return;
+        }
+        m_uiWindow = window;
+        ++m_uiWindowVersion;
+        discarded.swap(m_uiCallbacks);
     }
 }
 
 void StorageWorker::DrainUiCallbacks() {
-    std::deque<std::function<void()>> callbacks;
+    std::vector<std::function<void()>> callbacks;
+    std::uint64_t window_version;
     {
         std::lock_guard lock(m_callbackMutex);
+        window_version = m_uiWindowVersion;
         callbacks.swap(m_uiCallbacks);
     }
     for (auto &callback : callbacks) {
+        {
+            std::lock_guard lock(m_callbackMutex);
+            if (m_stopping || window_version != m_uiWindowVersion) {
+                break;
+            }
+        }
         if (callback) {
             callback();
         }
     }
 }
 
-void StorageWorker::Enqueue(Job job, std::size_t snapshot_bytes) {
+void StorageWorker::Enqueue(Job job, std::size_t snapshot_bytes,
+                            std::optional<std::stop_source> search_stop) {
     {
         std::unique_lock lock(m_jobMutex);
         if (snapshot_bytes != 0 && m_started) {
@@ -112,7 +122,17 @@ void StorageWorker::Enqueue(Job job, std::size_t snapshot_bytes) {
         if (!m_started || m_stopping) {
             throw std::runtime_error("Storage worker is not available");
         }
-        m_jobs.push_back({std::move(job), snapshot_bytes});
+        QueuedJob queued{std::move(job), snapshot_bytes, search_stop.has_value()};
+        if (search_stop && !m_jobs.empty() && m_jobs.back().search) {
+            m_jobs.back().run.swap(queued.run);
+            job.swap(queued.run);
+        } else {
+            m_jobs.push_back(std::move(queued));
+        }
+        if (search_stop) {
+            m_searchStop.request_stop();
+            m_searchStop = std::move(*search_stop);
+        }
         m_snapshotBytes += snapshot_bytes;
     }
     m_jobCondition.notify_one();
@@ -166,16 +186,23 @@ void StorageWorker::ThreadMain(std::stop_token stop_token, std::promise<void> re
     }
 }
 
-void StorageWorker::PostUi(std::function<void()> callback) {
-    const HWND window = m_uiWindow.load(std::memory_order_acquire);
-    if (window == nullptr || m_stopping) {
-        return;
-    }
+void StorageWorker::PostUi(std::function<void()> callback, std::stop_token request_stop) {
+    std::function<void()> discarded;
     {
         std::lock_guard lock(m_callbackMutex);
-        m_uiCallbacks.push_back(std::move(callback));
+        if (m_uiWindow == nullptr || m_stopping || request_stop.stop_requested()) {
+            return;
+        }
+        const bool needs_wakeup = m_uiCallbacks.empty();
+        m_uiCallbacks.push_back([callback = std::move(callback), request_stop] {
+            if (!request_stop.stop_requested()) callback();
+        });
+        if (needs_wakeup && !::PostMessageW(m_uiWindow, AppConstants::kStorageWorkerResultMessage, 0, 0)) {
+            // The next callback must be able to request a new wakeup.
+            discarded = std::move(m_uiCallbacks.back());
+            m_uiCallbacks.pop_back();
+        }
     }
-    ::PostMessageW(window, AppConstants::kStorageWorkerResultMessage, 0, 0);
 }
 
 AppSettings StorageWorker::LoadSettings() {
@@ -290,13 +317,8 @@ void StorageWorker::SearchHistoryAsync(
     std::uint64_t generation,
     SearchCallback callback
 ) {
-    std::stop_token request_stop;
-    {
-        std::lock_guard lock(m_searchMutex);
-        m_searchStop.request_stop();
-        m_searchStop = std::stop_source();
-        request_stop = m_searchStop.get_token();
-    }
+    std::stop_source search_stop;
+    const auto request_stop = search_stop.get_token();
 
     Enqueue([this, query = std::move(query), search_mode, sort_by, pins_at_bottom,
              image_placeholder = Localization::Text(IDS_CONTENT_IMAGE),
@@ -326,17 +348,17 @@ void StorageWorker::SearchHistoryAsync(
             }
             PostUi([callback = std::move(callback), generation, items = std::move(items)]() mutable {
                 if (callback) callback(generation, std::move(items), {});
-            });
+            }, request_stop);
         } catch (const std::exception &error) {
             PostUi([callback = std::move(callback), generation, message = std::string(error.what())]() mutable {
                 if (callback) callback(generation, {}, message);
-            });
+            }, request_stop);
         } catch (...) {
             PostUi([callback = std::move(callback), generation]() mutable {
                 if (callback) callback(generation, {}, "Unable to search clipboard history");
-            });
+            }, request_stop);
         }
-    });
+    }, 0, std::move(search_stop));
 }
 
 void StorageWorker::GetItemAsync(sqlite3_int64 id, PayloadMode mode, ItemCallback callback) {
