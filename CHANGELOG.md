@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.4.5](https://github.com/halifox/maccy_for_windows/compare/v1.4.4...v1.4.5) (2026-12-25)
+
+
+### Bug Fixes
+
+* restore short Unicode matches and speed up history searches ([f613d77](https://github.com/halifox/maccy_for_windows/commit/f613d7763a86dcad74d98c52c840b8d79fe259b2))
+
+
+### Performance Improvements
+
+* keep clipboard and tray services active before creating the history dialog ([bacb1a7](https://github.com/halifox/maccy_for_windows/commit/bacb1a704708132b569744807a3e88d4f40a0e1e))
+* skip impossible metadata matches in exact history searches ([7f4d848](https://github.com/halifox/maccy_for_windows/commit/7f4d84878623e1ce4dabc942f4d23c497e33dbc1))
+* streamline exact searches, worker notifications and history updates ([4324e3f](https://github.com/halifox/maccy_for_windows/commit/4324e3fffe1da233c399266a6b4de90d5eedb1b7))
+
 ## [1.4.4](https://github.com/halifox/maccy_for_windows/compare/v1.4.3...v1.4.4) (2026-12-25)
 
 
