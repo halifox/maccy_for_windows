@@ -248,9 +248,13 @@ std::wstring HistoryRenderer::DisplayText(const ClipboardItem& item) const {
             if (file.filename().empty()) file = file.parent_path();
             names += file.filename().empty() ? file.root_path().wstring() : file.filename().wstring();
         }
-        return names.empty() ? Localization::Text(IDS_CONTENT_FILE) : names;
+        if (!names.empty()) {
+            return names;
+        }
+        static const std::wstring file_placeholder = Localization::Text(IDS_CONTENT_FILE);
+        return file_placeholder;
     }
-    const std::wstring image_placeholder = Localization::Text(IDS_CONTENT_IMAGE);
+    static const std::wstring image_placeholder = Localization::Text(IDS_CONTENT_IMAGE);
     if (!item.title.empty() && item.title != image_placeholder) {
         return item.title;
     }
@@ -260,10 +264,8 @@ std::wstring HistoryRenderer::DisplayText(const ClipboardItem& item) const {
     if (item.has_image) {
         return {};
     }
-    if (item.has_files) {
-        return Localization::Text(IDS_CONTENT_FILE);
-    }
-    return Localization::Text(IDS_CONTENT_CLIPBOARD_ITEM);
+    static const std::wstring clipboard_placeholder = Localization::Text(IDS_CONTENT_CLIPBOARD_ITEM);
+    return clipboard_placeholder;
 }
 
 HistoryRenderer::HistoryItemLayout HistoryRenderer::LayoutHistoryItem(

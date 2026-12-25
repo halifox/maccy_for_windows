@@ -39,6 +39,10 @@ void ApplicationController::SetUiCallbacks(
 void ApplicationController::AttachWindow(HWND window) noexcept {
     m_updateChecker.SetWindow(window);
     m_storage.SetUiWindow(window);
+}
+
+void ApplicationController::AttachPopup(HWND window) {
+    m_previewWorker.Start(window);
     m_thumbnailWorker.Start(window);
 }
 

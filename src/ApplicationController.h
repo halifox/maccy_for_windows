@@ -25,6 +25,7 @@ public:
     void SetUiCallbacks(UiUpdateCallback request_update,
                         PopupVisibleCallback is_popup_visible);
     void AttachWindow(HWND window) noexcept;
+    void AttachPopup(HWND window);
     bool InitializeClipboard(HWND owner, StorageWorker::IgnoreLists ignored_lists);
     void StopUpdateChecks() noexcept;
     void Shutdown() noexcept;

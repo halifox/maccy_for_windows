@@ -57,8 +57,13 @@ void KeyboardHandler::Shutdown() {
     m_winKeyPassedThrough = false;
     m_suppressingWinKey = false;
     m_hotkeyRegistered = false;
+    m_hotkeyWindow = nullptr;
     SetHotkeyCaptureActive(false);
     m_callbacks = {};
+}
+
+void KeyboardHandler::SetHotkeyWindow(HWND window) noexcept {
+    m_hotkeyWindow = window;
 }
 
 bool KeyboardHandler::InstallOpenHotkeyHook(UINT) {
@@ -159,6 +164,7 @@ LRESULT CALLBACK KeyboardHandler::LowLevelKeyboardProc(int code, WPARAM message,
 
     const UINT configuredModifiers = handler->m_settings.open_hotkey.modifiers &
         (MOD_ALT | MOD_CONTROL | MOD_SHIFT | MOD_WIN);
+    const HWND hotkeyWindow = handler->m_hotkeyWindow;
     if (!capturingHotkey && !handler->m_suppressingOpenKey && keyDown && !isModifierKey &&
         (configuredModifiers & MOD_WIN) == 0 &&
         key->vkCode == handler->m_settings.open_hotkey.virtual_key) {
@@ -166,10 +172,10 @@ LRESULT CALLBACK KeyboardHandler::LowLevelKeyboardProc(int code, WPARAM message,
         if ((GetAsyncKeyState(VK_MENU) & 0x8000) != 0) pressed |= MOD_ALT;
         if ((GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0) pressed |= MOD_CONTROL;
         if ((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0) pressed |= MOD_SHIFT;
-        if (pressed == configuredModifiers) {
+        if (pressed == configuredModifiers && hotkeyWindow != nullptr &&
+            PostMessageW(hotkeyWindow, AppConstants::kOpenHotkeyMessage, 0,
+                         reinterpret_cast<LPARAM>(GetForegroundWindow()))) {
             handler->m_suppressingOpenKey = true;
-            PostMessageW(handler->m_owner.m_hWnd, AppConstants::kOpenHotkeyMessage, 0,
-                         reinterpret_cast<LPARAM>(GetForegroundWindow()));
             return 1;
         }
     }
@@ -254,13 +260,13 @@ LRESULT CALLBACK KeyboardHandler::LowLevelKeyboardProc(int code, WPARAM message,
         if ((GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0) pressed |= MOD_CONTROL;
         if ((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0) pressed |= MOD_SHIFT;
         pressed |= MOD_WIN;
-        if (pressed == configuredModifiers && handler->m_owner.m_hWnd != nullptr) {
+        if (pressed == configuredModifiers && hotkeyWindow != nullptr &&
+            PostMessageW(hotkeyWindow, AppConstants::kOpenHotkeyMessage, 0,
+                         reinterpret_cast<LPARAM>(GetForegroundWindow()))) {
             // Toggle on key-down. m_suppressingOpenKey swallows auto-repeat until
             // this V is released, so a second press while Win is held toggles again.
             handler->m_suppressingOpenKey = true;
             handler->m_suppressingWinKey = true;
-            PostMessageW(handler->m_owner.m_hWnd, AppConstants::kOpenHotkeyMessage, 0,
-                         reinterpret_cast<LPARAM>(GetForegroundWindow()));
             return 1;
         }
     }

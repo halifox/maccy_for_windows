@@ -134,7 +134,7 @@ public:
 private:
     LRESULT OnActivateExistingInstance(UINT, WPARAM, LPARAM, BOOL &handled) {
         handled = TRUE;
-        if (g_mainWindow != nullptr && ::IsWindow(g_mainWindow->Window())) {
+        if (g_mainWindow != nullptr) {
             g_mainWindow->ShowMainWindow();
         } else {
             g_activationRequested = true;
@@ -144,7 +144,7 @@ private:
 
     LRESULT OnInstallerShutdown(UINT, WPARAM, LPARAM, BOOL &handled) {
         handled = TRUE;
-        if (g_mainWindow != nullptr && ::IsWindow(g_mainWindow->Window())) {
+        if (g_mainWindow != nullptr) {
             g_mainWindow->ExitForInstaller();
         } else {
             g_installerShutdownRequested = true;
@@ -312,23 +312,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         }
         StorageWorker::IgnoreLists ignored_lists = storage.LoadIgnoreLists();
         MainWindow window(storage, preview, thumbnails, std::move(settings), std::move(ignored_lists));
-        if (!window.Create(nullptr)) {
-            const DWORD error = GetLastError();
-            storage.Stop();
-            activation_window.Destroy();
-            _Module.Term();
-            CoUninitialize();
-            const std::wstring message = Localization::Text(IDS_INIT_WINDOW_ERROR) +
-                std::to_wstring(error);
-            const std::wstring title = Localization::Text(IDS_INIT_INSTANCE_TITLE);
-            MessageBoxW(nullptr, message.c_str(), title.c_str(), MB_OK | MB_ICONERROR);
-            return 1;
-        }
-        if (!window.IsInitialized()) {
+        if (!window.Initialize()) {
             const std::wstring message = window.InitializationError().empty()
                 ? Localization::Text(IDS_INIT_INCOMPLETE_ERROR)
                 : window.InitializationError();
-            window.DestroyWindow();
+            window.Shutdown();
             storage.Stop();
             activation_window.Destroy();
             _Module.Term();
@@ -338,19 +326,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
             return 1;
         }
         g_mainWindow = &window;
-        preview.Start(window.Window());
-
-        if (!window.AddTrayIcon()) {
-            window.ShowMainWindow();
-        }
-
-        if (g_activationRequested) {
-            g_activationRequested = false;
-            window.ShowMainWindow();
-        }
         if (g_installerShutdownRequested) {
-            g_installerShutdownRequested = false;
             window.ExitForInstaller();
+        } else if (!window.AddTrayIcon() || g_activationRequested) {
+            window.ShowMainWindow();
         }
 
         CMessageLoop messageLoop;
@@ -358,7 +337,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         const int exitCode = messageLoop.Run();
         _Module.RemoveMessageLoop();
         g_mainWindow = nullptr;
-        preview.Stop();
+        window.Shutdown();
         storage.Stop();
         activation_window.Destroy();
         instance_mutex.Release();

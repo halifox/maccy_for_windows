@@ -3,6 +3,7 @@
 #include "ClipboardData.h"
 #include "PlatformConfig.h"
 
+#include <bitset>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -92,6 +93,16 @@ public:
     const std::filesystem::path &Path() const noexcept { return m_path; }
 
 private:
+    static constexpr size_t kMetadataTrigramBits = 256 * 1024;
+    using MetadataTrigrams = std::bitset<kMetadataTrigramBits>;
+    struct MetadataVersion {
+        sqlite3_int64 changes;
+        sqlite3_int64 data_version;
+        std::string locale;
+        bool operator==(const MetadataVersion &) const = default;
+    };
+
+    std::optional<MetadataVersion> ReadMetadataVersion() const;
     struct SearchDocument {
         sqlite3_int64 id = 0;
         std::wstring body;
@@ -127,4 +138,6 @@ private:
     mutable sqlite3_stmt *m_getItemStatement = nullptr;
     mutable sqlite3_stmt *m_imagePreviewStatement = nullptr;
     std::filesystem::path m_path;
+    mutable MetadataTrigrams m_metadataTrigrams;
+    mutable std::optional<MetadataVersion> m_metadataVersion;
 };

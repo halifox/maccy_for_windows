@@ -2,7 +2,9 @@
 #include "ClipboardRules.h"
 
 #include <algorithm>
+#include <bit>
 #include <chrono>
+#include <clocale>
 #include <cwctype>
 #include <cstring>
 #include <limits>
@@ -24,6 +26,26 @@
 #endif
 
 namespace {
+
+bool HasThreeCodePoints(std::wstring_view text) {
+    int count = 0;
+    for (size_t i = 0; i < text.size(); ++i) {
+        if (text[i] >= 0xD800 && text[i] <= 0xDBFF && i + 1 < text.size() &&
+            text[i + 1] >= 0xDC00 && text[i + 1] <= 0xDFFF) {
+            ++i;
+        }
+        if (++count == 3) {
+            return true;
+        }
+    }
+    return false;
+}
+
+size_t TrigramHash(wchar_t a, wchar_t b, wchar_t c, size_t bitmap_size) {
+    const auto key = (std::uint64_t(a) << 32) | (std::uint64_t(b) << 16) | std::uint64_t(c);
+    // Use the high bits of the mixed key for the power-of-two bitmap.
+    return static_cast<size_t>((key * 0x9e3779b97f4a7c15ULL) >> (64 - std::bit_width(bitmap_size - 1)));
+}
 
 std::runtime_error MakeSqliteError(sqlite3 *db, const char *operation) {
     std::string message = operation;
@@ -493,7 +515,7 @@ std::vector<sqlite3_int64> Database::SearchIndexIds(
     std::wstring_view query,
     const SearchCancellation &is_cancelled
 ) const {
-    if (query.size() < 3) {
+    if (!HasThreeCodePoints(query)) {
         return {};
     }
 
@@ -874,6 +896,23 @@ void Database::TrimUnpinned(int max_unpinned) const {
     transaction.Commit();
 }
 
+std::optional<Database::MetadataVersion> Database::ReadMetadataVersion() const {
+    if (!sqlite3_get_autocommit(m_db)) {
+        return std::nullopt;
+    }
+    Statement version(m_db, "PRAGMA main.data_version;");
+    if (sqlite3_step(version.get()) != SQLITE_ROW) {
+        throw MakeSqliteError(m_db, "Unable to read clipboard history version");
+    }
+    const char *locale = std::setlocale(LC_CTYPE, nullptr);
+    if (!locale) {
+        return std::nullopt;
+    }
+    return MetadataVersion{
+        sqlite3_total_changes64(m_db), sqlite3_column_int64(version.get(), 0), locale
+    };
+}
+
 std::vector<ClipboardItem> Database::SearchHistory(
     std::wstring_view query,
     int search_mode,
@@ -889,36 +928,55 @@ std::vector<ClipboardItem> Database::SearchHistory(
         return {};
     }
 
+    const bool use_fts = HasThreeCodePoints(query);
+    const auto version = search_mode == 0 && !query.empty() ? ReadMetadataVersion() : std::nullopt;
+    const char *locale = query.empty() || search_mode == 2 ? nullptr : std::setlocale(LC_CTYPE, nullptr);
+    const bool c_locale = locale && std::strcmp(locale, "C") == 0;
+    const auto lower = [c_locale](wchar_t character) -> wchar_t {
+        if (c_locale && character <= 0x7f) {
+            return character >= L'A' && character <= L'Z' ? character + (L'a' - L'A') : character;
+        }
+        return static_cast<wchar_t>(::towlower(character));
+    };
+    std::wstring lower_query;
+    if (search_mode != 2) {
+        lower_query.resize(query.size());
+        std::transform(query.begin(), query.end(), lower_query.begin(), lower);
+    }
+    const auto trigram_at = [](std::wstring_view text, size_t i) {
+        return TrigramHash(text[i - 2], text[i - 1], text[i], kMetadataTrigramBits);
+    };
+    const bool build_filter = version && version != m_metadataVersion;
+    if (build_filter) {
+        m_metadataVersion.reset();
+        m_metadataTrigrams.reset();
+    }
+    bool skip_metadata = false;
+    if (use_fts && version && version == m_metadataVersion) {
+        for (size_t i = 2; i < lower_query.size(); ++i) {
+            if (!m_metadataTrigrams.test(trigram_at(lower_query, i))) {
+                skip_metadata = true;
+                break;
+            }
+        }
+    }
+
     // Empty display queries can skip preview materialization inside SQLite.
     const bool omit_display_preview = query.empty() && display_image_placeholder.has_value();
-    std::string sql = "SELECT id, title, ";
-    sql += omit_display_preview
-        ? "CASE WHEN title <> '' AND title <> ?1 THEN NULL ELSE substr(preview, 1, 4096) END"
-        : "substr(preview, 1, 4096)";
-    sql += ", application, COALESCE(pin, ''), pinned, "
-        "first_copied_at, copied_at, copy_count, has_text, has_image, has_files "
-        "FROM history_items ORDER BY id DESC;";
-    Statement statement(m_db, sql.c_str());
-    if (omit_display_preview) {
-        BindText16(m_db, statement.get(), 1, *display_image_placeholder);
-    }
+    const auto select_metadata = [](bool omit_preview) {
+        std::string sql = "SELECT id, title, ";
+        sql += omit_preview
+            ? "CASE WHEN title <> '' AND title <> ?2 THEN NULL ELSE substr(preview, 1, 4096) END"
+            : "substr(preview, 1, 4096)";
+        sql += ", application, COALESCE(pin, ''), pinned, "
+            "first_copied_at, copied_at, copy_count, has_text, has_image, has_files "
+            "FROM history_items";
+        return sql;
+    };
 
-    std::vector<ClipboardItem> all;
-    while (true) {
-        if (cancelled()) {
-            return {};
-        }
-        const int result = sqlite3_step(statement.get());
-        if (result == SQLITE_DONE) {
-            break;
-        }
-        if (result != SQLITE_ROW) {
-            throw MakeSqliteError(m_db, "Unable to query clipboard history");
-        }
-
-        all.push_back(ReadItemMetadata(statement.get()));
-    }
-
+    const auto needs_preview = [&](const ClipboardItem &item) {
+        return !display_image_placeholder || item.title.empty() || item.title == *display_image_placeholder;
+    };
     const auto sortAndLoad = [&](std::vector<ClipboardItem> &items, bool fuzzyResults) {
         std::stable_sort(items.begin(), items.end(), [sort_by, pins_at_bottom, fuzzyResults](const auto &lhs, const auto &rhs) {
             if (lhs.pinned != rhs.pinned) {
@@ -942,6 +1000,53 @@ std::vector<ClipboardItem> Database::SearchHistory(
         }
         return true;
     };
+    if (skip_metadata) {
+        const auto ids = SearchIndexIds(query, is_cancelled);
+        std::vector<ClipboardItem> matches;
+        matches.reserve(ids.size());
+        if (!ids.empty()) {
+            const auto by_id = select_metadata(display_image_placeholder.has_value()) + " WHERE id = ?1;";
+            Statement statement(m_db, by_id.c_str());
+            if (display_image_placeholder) {
+                BindText16(m_db, statement.get(), 2, *display_image_placeholder);
+            }
+            for (const auto id : ids) {
+                if (cancelled()) return {};
+                CheckSqliteResult(m_db, sqlite3_bind_int64(statement.get(), 1, id), "Unable to bind item id");
+                const int result = sqlite3_step(statement.get());
+                if (result == SQLITE_ROW) {
+                    matches.push_back(ReadItemMetadata(statement.get()));
+                } else if (result != SQLITE_DONE) {
+                    throw MakeSqliteError(m_db, "Unable to query clipboard history");
+                }
+                sqlite3_reset(statement.get());
+            }
+        }
+        if (cancelled()) return {};
+        // A concurrent commit between the version check and the indexed reads requires a full scan.
+        if (version == ReadMetadataVersion()) {
+            if (!sortAndLoad(matches, false)) return {};
+            return matches;
+        }
+    }
+
+    std::vector<ClipboardItem> all;
+    {
+        const auto sql = select_metadata(omit_display_preview) + " ORDER BY id DESC;";
+        Statement statement(m_db, sql.c_str());
+        if (omit_display_preview) {
+            BindText16(m_db, statement.get(), 2, *display_image_placeholder);
+        }
+        while (true) {
+            if (cancelled()) return {};
+            const int result = sqlite3_step(statement.get());
+            if (result == SQLITE_DONE) break;
+            if (result != SQLITE_ROW) {
+                throw MakeSqliteError(m_db, "Unable to query clipboard history");
+            }
+            all.push_back(ReadItemMetadata(statement.get()));
+        }
+    }
     if (query.empty()) {
         if (cancelled() || !sortAndLoad(all, false)) {
             return {};
@@ -949,7 +1054,6 @@ std::vector<ClipboardItem> Database::SearchHistory(
         return all;
     }
 
-    const std::wstring lower_query = search_mode == 2 ? std::wstring{} : ClipboardRules::Lower(query);
     bool fuzzyResults = false;
 
     const auto itemIndexForId = [&all](sqlite3_int64 id) -> std::optional<size_t> {
@@ -976,22 +1080,29 @@ std::vector<ClipboardItem> Database::SearchHistory(
     };
 
     std::vector<size_t> selected;
-    selected.reserve(all.size());
+    if (search_mode != 0) {
+        selected.reserve(all.size());
+    }
     const auto selectExact = [&]() {
         std::wstring lower_text;
-        const auto containsExact = [&](std::wstring_view text) {
-            if (text.size() < lower_query.size()) {
+        const auto containsExact = [&](std::wstring_view text, bool collect = false) {
+            if (!collect && text.size() < lower_query.size()) {
                 return false;
             }
             lower_text.resize(text.size());
-            std::transform(text.begin(), text.end(), lower_text.begin(), [](wchar_t character) {
-                return static_cast<wchar_t>(::towlower(character));
-            });
+            for (size_t i = 0; i < text.size(); ++i) {
+                lower_text[i] = lower(text[i]);
+                // Consecutive trigrams are equal only in a run of the same character.
+                if (collect && i >= 2 && (i == 2 || lower_text[i] != lower_text[i - 1] ||
+                    lower_text[i] != lower_text[i - 2] || lower_text[i] != lower_text[i - 3])) {
+                    m_metadataTrigrams.set(trigram_at(lower_text, i));
+                }
+            }
             return lower_text.find(lower_query) != std::wstring::npos;
         };
         std::unordered_set<sqlite3_int64> indexed_ids;
         std::vector<unsigned char> document_matches;
-        if (query.size() >= 3) {
+        if (use_fts) {
             for (const sqlite3_int64 id : SearchIndexIds(query, is_cancelled)) {
                 if (cancelled()) {
                     return;
@@ -1011,19 +1122,35 @@ std::vector<ClipboardItem> Database::SearchHistory(
                 return;
             }
         }
+        size_t retained = 0;
         for (size_t index = 0; index < all.size(); ++index) {
             if (cancelled()) {
                 return;
             }
-            const ClipboardItem &item = all[index];
-            const bool matches_metadata = containsExact(item.title) ||
-                containsExact(item.preview);
-            const bool matches_payload = query.size() >= 3
+            ClipboardItem &item = all[index];
+            const bool title_matches = containsExact(item.title, build_filter);
+            const bool preview_matches = (build_filter || !title_matches) &&
+                containsExact(item.preview, build_filter);
+            const bool matches_payload = use_fts
                 ? indexed_ids.contains(item.id)
                 : document_matches[index] != 0;
-            if (matches_metadata || matches_payload) {
+            const bool matches = title_matches || preview_matches || matches_payload;
+            if (search_mode == 0) {
+                if (!matches || !needs_preview(item)) {
+                    std::wstring{}.swap(item.preview);
+                }
+                if (matches) {
+                    if (retained != index) {
+                        all[retained] = std::move(item);
+                    }
+                    ++retained;
+                }
+            } else if (matches) {
                 selected.push_back(index);
             }
+        }
+        if (search_mode == 0) {
+            all.resize(retained);
         }
     };
     const auto selectRegex = [&]() {
@@ -1100,6 +1227,13 @@ std::vector<ClipboardItem> Database::SearchHistory(
 
     if (search_mode == 0) {
         selectExact();
+        if (cancelled() || !sortAndLoad(all, false)) {
+            return {};
+        }
+        if (build_filter && version == ReadMetadataVersion() && !cancelled()) {
+            m_metadataVersion = version;
+        }
+        return all;
     } else if (search_mode == 1) {
         selectFuzzy();
     } else if (search_mode == 2) {
@@ -1121,8 +1255,7 @@ std::vector<ClipboardItem> Database::SearchHistory(
             return {};
         }
         auto &item = all[index];
-        if (display_image_placeholder && !item.title.empty() &&
-            item.title != *display_image_placeholder) {
+        if (!needs_preview(item)) {
             std::wstring{}.swap(item.preview);
         }
         filtered.push_back(std::move(item));
