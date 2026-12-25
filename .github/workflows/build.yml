@@ -54,6 +54,17 @@ jobs:
           restore-keys: |
             vcpkg-${{ runner.os }}-x64-windows-static-md-vs2026-
 
+      # CMake 4.5 is incompatible with Boost.Locale 1.88 source_group calls.
+      - name: Install CMake 4.2.3
+        run: |
+          $cmakeDir = Join-Path $env:RUNNER_TEMP 'maccy-cmake'
+          python -m pip install --only-binary=:all: --target "$cmakeDir" cmake==4.2.3
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Join-Path $cmakeDir 'cmake/data/bin' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Show CMake version
+        run: cmake --version
+
       - name: Configure Release
         run: >-
           cmake -S . -B build/Release-vcpkg -G "Visual Studio 18 2026" -A x64
