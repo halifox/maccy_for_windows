@@ -151,25 +151,13 @@ PR 标题和 PR 中每个提交的标题都必须使用 Conventional Commits 格
 
 提交 Pull Request 不代表一定会被合并。维护者可能要求缩小范围、重写实现、补充测试，或因项目方向不符而关闭变更。
 
-## 自动发布和提交信息
+## 版本和发布
 
-发布版本由 Release Please 管理。PR 合并到 `master` 后，只有 `feat`、`fix` 或带破坏性变更标记的提交会产生版本更新 PR：
+发布使用 CalVer `YYYY.M.PATCH`。月份不补零，每月首版从 `0` 开始，同月后续版本逐次加一。Windows 版本资源中的 `PATCH` 上限为 65535。
 
-| 提交类型 | 版本变化 | 示例 |
-| --- | --- | --- |
-| `fix` | Patch | `fix(search): correct empty-result recovery` |
-| `feat` | Minor | `feat(search): add history filters` |
-| 任意类型的 `!` 或 `BREAKING CHANGE:` footer | Major | `feat!: replace the storage format` |
-| `docs`、`ci`、`chore`、`build`、`test`、`refactor`、`style`、`perf` | 不单独发版 | `docs(guide): clarify setup` |
+推送到 master 后，工作流检查上一个发布标签以来的提交。含有 Conventional Commits 的 feat、fix 或破坏性变更时，按 UTC 月份和该月已有标签计算下一版本，构建 Windows x64 应用并运行测试。附件校验通过后，工作流为实际构建的提交创建标签，上传未签名的 NSIS 安装包和 SHA-256 校验文件，再发布 GitHub Release。也可以直接推送有效 CalVer 标签触发发布。
 
-普通 PR 的标题和每个提交标题都需要遵循该格式。破坏性变更可在类型后使用 `!`，或在提交正文中添加 `BREAKING CHANGE: ...`。不要把 `BREAKING CHANGE:` 加到只包含文档、CI 或维护工作的提交中，除非该变更确实影响用户兼容性。
-
-Release Please 在 `master` 上更新 `version.txt`、`vcpkg.json` 和 `CHANGELOG.md`，并创建版本 PR，由维护者审查合并。PR 不再运行 Windows CI；构建和测试由发布工作流执行。合并后 Release Please 创建 `vX.Y.Z` Tag 和草稿 Release，并直接调用可复用的 `build.yml` 构建、测试、生成 x64 NSIS 安装器和 SHA-256 文件；校验资产上传完成后才发布 Release。构建失败时可手动运行 Windows 发布工作流并填写已有草稿 Release 的 Tag 重试；留空则仅构建并上传安装包和校验文件作为 Actions artifact，不发布 Release。文档、CI 或维护类提交不会单独创建版本 PR。
-
-发布使用仓库自带的 `GITHUB_TOKEN`，无需配置 PAT。维护者需在 Settings → Actions → General 中允许 GitHub Actions 创建 Pull Request。若分支保护或 Ruleset 仍要求 `Conventional Commits`、`Debug x64`、`Release x64`、`Debug x86`、`Release x86`，需移除这些已停用的必需检查。Dependabot 每周检查 GitHub Actions 更新，最多同时打开 10 个 PR。
-
-
-如果要让版本 PR 无需人工审批，同时保留普通 PR 的审批和必需 CI，可将审批要求单独放入一个只包含审批规则的 branch ruleset，将自动化 App 仅加入该 ruleset 的 pull-request-only bypass；必需状态检查继续留在没有该 App bypass 的 branch protection 或另一个 ruleset 中。若当前使用 classic branch protection 的必需审批，需先把审批要求迁移到这个独立 ruleset。不要让 App bypass 包含 CI 检查的规则集；如果仓库设置无法把审批和检查分开，就保留现有保护并接受版本 PR 需要人工审批。
+手动运行 **Build and publish Windows release** 时，可填写已有 CalVer 标签来构建该标签并上传附件。留空时使用所选提交的 `version.txt` 版本，仅构建并上传 Actions artifact。发布前可按 [发布检查清单](RELEASE_CHECKLIST.md) 核对产物。
 
 ## 发布
 

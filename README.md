@@ -48,12 +48,12 @@
 
 ## 安装
 
-1. 在 [GitHub Releases](https://github.com/halifox/maccy_for_windows/releases/latest) 的 **Assets** 中下载 `MaccyForWindows-<版本号>-x64.exe` 和 `SHA256SUMS.txt`。
+1. 在 [GitHub Releases](https://github.com/halifox/maccy_for_windows/releases/latest) 的 **Assets** 中下载 `MaccyForWindows-windows-x64-unsigned-<版本号>.exe` 和 `MaccyForWindows-windows-x64-sha256-<版本号>.txt`。
 2. 在下载目录打开 PowerShell，运行下方命令，将输出与校验文件中同名安装包的 SHA256 对照。下载其他版本时请替换文件名中的版本号。
 3. 确认一致后运行安装程序。默认安装到 `%LOCALAPPDATA%\Programs\maccy`，仅当前用户可用，无需管理员权限。
 
 ~~~powershell
-Get-FileHash .\MaccyForWindows-1.4.5-x64.exe -Algorithm SHA256
+Get-FileHash .\MaccyForWindows-windows-x64-unsigned-2026.12.0.exe -Algorithm SHA256
 ~~~
 
 **第一次使用**　复制一段文字，按 <kbd>Win</kbd> + <kbd>V</kbd> 打开历史，直接输入关键词，按 <kbd>Enter</kbd> 复制选中项，或按 <kbd>Alt</kbd> + <kbd>Enter</kbd> 粘贴到原窗口。若快捷键冲突，可从托盘打开设置更改组合键。
@@ -102,7 +102,7 @@ cmake --build --preset windows-x64-release --target maccy_search_benchmark
 .\build\windows-x64-release-vcpkg\maccy_search_benchmark.exe
 ~~~
 
-制作安装包还需安装 NSIS，将 `makensis.exe` 加入 `PATH`，并准备与编译工具集兼容的 MSVC 可分发运行库。打包脚本读取 `version.txt`，在 `build/packages/` 生成安装程序和 `SHA256SUMS.txt`。
+制作安装包还需安装 NSIS，将 `makensis.exe` 加入 `PATH`，并准备与编译工具集兼容的 MSVC 可分发运行库。打包脚本读取 `version.txt`，在 `build/packages/` 生成安装程序和 `MaccyForWindows-windows-x64-sha256-<版本号>.txt`。
 
 ~~~powershell
 cmake -P cmake/package-x64.cmake
