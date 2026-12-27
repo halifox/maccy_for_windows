@@ -1,46 +1,130 @@
 name: Build and publish Windows release
 
 on:
+  push:
+    branches:
+      - master
+    tags:
+      - 'v*'
   workflow_dispatch:
     inputs:
       release_tag:
-        description: Existing draft release tag (leave empty to build only)
+        description: Existing CalVer tag (leave empty to build only)
         required: false
-        type: string
-
-  workflow_call:
-    inputs:
-      release_tag:
-        description: Release tag to build and publish
-        required: true
         type: string
 
 permissions:
   contents: write
 
 concurrency:
-  group: build-${{ inputs.release_tag || github.ref }}
+  group: windows-release-${{ github.event_name == 'workflow_dispatch' && !inputs.release_tag && github.run_id || 'publish' }}
   cancel-in-progress: false
 
 env:
   VCPKG_BINARY_SOURCES: 'clear;files,${{ github.workspace }}/.vcpkg-binary-cache,readwrite'
 
 jobs:
+  plan:
+    name: Select release tag
+    if: github.event_name != 'push' || !github.event.deleted
+    runs-on: windows-latest
+    outputs:
+      tag: ${{ steps.automatic.outputs.tag || steps.request.outputs.tag }}
+      build: ${{ steps.automatic.outputs.build || steps.request.outputs.build }}
+      commit: ${{ steps.automatic.outputs.commit }}
+    steps:
+      - name: Select requested build
+        id: request
+        if: github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
+        env:
+          REQUESTED_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.release_tag }}
+        shell: pwsh
+        run: |
+          if ($env:REQUESTED_TAG -match '[\r\n]') {
+            throw 'Release tag must be a single line.'
+          }
+          "tag=$env:REQUESTED_TAG" >> $env:GITHUB_OUTPUT
+          'build=true' >> $env:GITHUB_OUTPUT
+
+      - uses: actions/checkout@v7
+        if: github.event_name == 'push' && github.ref_type == 'branch'
+        with:
+          ref: refs/heads/master
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Determine next CalVer
+        id: automatic
+        if: github.event_name == 'push' && github.ref_type == 'branch'
+        shell: pwsh
+        run: |
+          $tags = @(git tag --merged HEAD --sort=-version:refname 'v[0-9]*')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Include legacy release tags when migrating the existing history.
+          $previous = $tags | Where-Object { $_ -cmatch '^v(?:[0-9]{1,3}\.[0-9]+|[1-9][0-9]{3}\.(?:[1-9]|1[0-2]))\.(?:0|[1-9][0-9]*)$' } | Select-Object -First 1
+          $range = if ($previous) { "$previous..HEAD" } else { 'HEAD' }
+          $messages = @(git log --format=%B $range)
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (!($messages -cmatch '^(?:(?:feat|fix)(?:\([^)]*\))?!?: |[a-z]+(?:\([^)]*\))?!: |BREAKING(?: CHANGE|-CHANGE): )')) {
+            return
+          }
+
+          $month = [DateTime]::UtcNow.ToString('yyyy.M', [Globalization.CultureInfo]::InvariantCulture)
+          $monthTags = @(git tag --list --sort=-version:refname "v$month.*")
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $latest = $monthTags | Where-Object { $_ -cmatch ('^v' + [regex]::Escape($month) + '\.(?:0|[1-9][0-9]*)$') } | Select-Object -First 1
+          $patch = if ($latest) { [bigint]($latest.Split('.')[2]) + 1 } else { 0 }
+          "tag=v$month.$patch" >> $env:GITHUB_OUTPUT
+          'build=true' >> $env:GITHUB_OUTPUT
+          $commit = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "commit=$commit" >> $env:GITHUB_OUTPUT
+
   release:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
     name: Build and publish Windows x64 release
     runs-on: windows-latest
     env:
-      MACCY_RELEASE_TAG: ${{ inputs.release_tag }}
+      MACCY_RELEASE_TAG: ${{ needs.plan.outputs.tag }}
 
     defaults:
       run:
         shell: pwsh
 
     steps:
+      - name: Validate release tag
+        id: tag
+        run: |
+          if ($env:MACCY_RELEASE_TAG) {
+            if ($env:MACCY_RELEASE_TAG -cnotmatch '\Av[1-9][0-9]{3}\.(?:[1-9]|1[0-2])\.(?:0|[1-9][0-9]*)\z' -or
+                [bigint]($env:MACCY_RELEASE_TAG.Split('.')[2]) -gt 65535) {
+              throw "Invalid release tag '$env:MACCY_RELEASE_TAG'. Expected vYYYY.M.PATCH with PATCH at most 65535."
+            }
+            "ref=refs/tags/$env:MACCY_RELEASE_TAG" >> $env:GITHUB_OUTPUT
+          }
+
       - name: Check out source
         uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.release_tag || github.ref }}
+          ref: ${{ github.event_name == 'workflow_dispatch' && steps.tag.outputs.ref || needs.plan.outputs.commit || github.sha }}
+          persist-credentials: false
+
+      - name: Resolve version and attachment names
+        id: version
+        run: |
+          $version = if ($env:MACCY_RELEASE_TAG) {
+            $env:MACCY_RELEASE_TAG.Substring(1)
+          } else {
+            (Get-Content -LiteralPath version.txt -Raw).Trim()
+          }
+          if ($version -cnotmatch '\A[1-9][0-9]{3}\.(?:[1-9]|1[0-2])\.(?:0|[1-9][0-9]*)\z' -or
+              [bigint]($version.Split('.')[2]) -gt 65535) {
+            throw "Invalid Windows CalVer '$version'. Expected YYYY.M.PATCH with PATCH at most 65535."
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "installer=MaccyForWindows-windows-x64-unsigned-$version.exe" >> $env:GITHUB_OUTPUT
+          "checksum=MaccyForWindows-windows-x64-sha256-$version.txt" >> $env:GITHUB_OUTPUT
 
       - name: Install NSIS
         run: choco install nsis --yes --no-progress
@@ -72,9 +156,12 @@ jobs:
           $runnerCmakeBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
       - name: Configure Release
+        env:
+          MACCY_VERSION: ${{ steps.version.outputs.version }}
         run: >-
           cmake -S . -B build/Release-vcpkg -G "Visual Studio 18 2026" -A x64
           "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake"
+          "-DMACCY_VERSION=$env:MACCY_VERSION"
           -DVCPKG_TARGET_TRIPLET=x64-windows-static-md
           -DMACCY_REQUIRE_BUNDLED_MSVC_RUNTIME=ON
 
@@ -94,44 +181,67 @@ jobs:
       - name: Create NSIS installer
         run: cpack --config build/Release-vcpkg/CPackConfig.cmake -C Release -G NSIS
 
-      - name: Verify installer and generate SHA-256 checksum
-        id: package
+      - name: Generate SHA-256 checksum
+        env:
+          MACCY_INSTALLER: ${{ steps.version.outputs.installer }}
+          MACCY_CHECKSUM: ${{ steps.version.outputs.checksum }}
         run: |
-          $version = (Get-Content -LiteralPath version.txt -Raw).Trim()
-          if ($version -cnotmatch '^[0-9]+[.][0-9]+[.][0-9]+$') {
-            throw "Invalid version in version.txt: '$version'."
+          $hash = (Get-FileHash -LiteralPath $env:MACCY_INSTALLER -Algorithm SHA256).Hash.ToLowerInvariant()
+          [IO.File]::WriteAllText($env:MACCY_CHECKSUM, "$hash  $env:MACCY_INSTALLER" + [char]10)
+
+      - name: Verify attachment files
+        env:
+          MACCY_INSTALLER: ${{ steps.version.outputs.installer }}
+          MACCY_CHECKSUM: ${{ steps.version.outputs.checksum }}
+        run: |
+          foreach ($name in @($env:MACCY_INSTALLER, $env:MACCY_CHECKSUM)) {
+            if (!(Test-Path -LiteralPath $name -PathType Leaf) -or (Get-Item -LiteralPath $name).Length -eq 0) {
+              throw "Missing or empty attachment '$name'."
+            }
           }
-          $expectedName = "MaccyForWindows-$version-x64.exe"
-          $installers = @(Get-ChildItem -LiteralPath . -Filter 'MaccyForWindows-*-x64.exe' -File)
-          if ($installers.Count -ne 1 -or $installers[0].Name -cne $expectedName) {
-            throw "Expected exactly one x64 installer named '$expectedName'. Found: $($installers.Name -join ', ')."
-          }
-          if ($env:MACCY_RELEASE_TAG -and $env:MACCY_RELEASE_TAG -cne "v$version") {
-            throw "Release tag '$env:MACCY_RELEASE_TAG' does not match installer '$expectedName'."
-          }
-          $hash = (Get-FileHash -LiteralPath $installers[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-          [IO.File]::WriteAllText((Join-Path $env:GITHUB_WORKSPACE 'SHA256SUMS.txt'), "$hash  $expectedName" + [char]10)
-          "installer=$expectedName" >> $env:GITHUB_OUTPUT
 
       - name: Upload installer and checksum
         uses: actions/upload-artifact@v7
         with:
-          name: maccy-windows-x64
+          name: maccy-windows-x64-${{ steps.version.outputs.version }}
           path: |
-            ${{ steps.package.outputs.installer }}
-            SHA256SUMS.txt
+            ${{ steps.version.outputs.installer }}
+            ${{ steps.version.outputs.checksum }}
           if-no-files-found: error
           retention-days: 1
 
-      - name: Upload installer and checksum to Release
-        if: inputs.release_tag != ''
+      - name: Upload and publish Release
+        if: env.MACCY_RELEASE_TAG != ''
         env:
           GH_TOKEN: ${{ github.token }}
-          MACCY_INSTALLER: ${{ steps.package.outputs.installer }}
-        run: gh release upload "$env:MACCY_RELEASE_TAG" "$env:MACCY_INSTALLER" SHA256SUMS.txt --repo "$env:GITHUB_REPOSITORY" --clobber
+          MACCY_INSTALLER: ${{ steps.version.outputs.installer }}
+          MACCY_CHECKSUM: ${{ steps.version.outputs.checksum }}
+        run: |
+          $tag = $env:MACCY_RELEASE_TAG
+          $repo = $env:GITHUB_REPOSITORY
+          $expected = @($env:MACCY_INSTALLER, $env:MACCY_CHECKSUM)
+          if ($env:MACCY_RELEASE_COMMIT) {
+            # Create the tag only after the packages have passed validation.
+            gh api --method POST "repos/$repo/git/refs" -f "ref=refs/tags/$tag" -f "sha=$env:MACCY_RELEASE_COMMIT" | Out-Null
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          gh release view $tag --repo $repo --json isDraft | Out-Null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --repo $repo --verify-tag --draft --title $tag --generate-notes
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
 
-      - name: Publish Release
-        if: inputs.release_tag != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release edit "$env:MACCY_RELEASE_TAG" --repo "$env:GITHUB_REPOSITORY" --draft=false
+          gh release upload $tag @expected --repo $repo --clobber
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $releaseJson = gh release view $tag --repo $repo --json assets,isDraft
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $release = $releaseJson | ConvertFrom-Json
+          $actual = @($release.assets | ForEach-Object { $_.name })
+          if ($actual.Count -ne $expected.Count -or ($expected | Where-Object { $_ -cnotin $actual })) {
+            throw "Expected Release attachments: $($expected -join ', '). Found: $($actual -join ', ')."
+          }
+          if ($release.isDraft) {
+            gh release edit $tag --repo $repo --draft=false
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }

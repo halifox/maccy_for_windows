@@ -8,7 +8,7 @@ endif ()
 
 if (NOT MACCY_VERSION MATCHES "^[0-9]+\\.[0-9]+\\.[0-9]+$")
     message(FATAL_ERROR
-            "MACCY_VERSION must use MAJOR.MINOR.PATCH, got: ${MACCY_VERSION}")
+            "MACCY_VERSION must use YYYY.M.PATCH, got: ${MACCY_VERSION}")
 endif ()
 
 if (DEFINED VCPKG_ROOT AND NOT VCPKG_ROOT STREQUAL "")
@@ -110,15 +110,15 @@ if (NOT _package_result STREQUAL "0")
     message(FATAL_ERROR "CPack NSIS packaging failed: ${_package_result}")
 endif ()
 
-set(_package_base "MaccyForWindows-${MACCY_VERSION}-x64")
+set(_package_base "MaccyForWindows-windows-x64-unsigned-${MACCY_VERSION}")
 set(_installer "${_package_dir}/${_package_base}.exe")
 if (NOT EXISTS "${_installer}")
     message(FATAL_ERROR "CPack did not create the expected installer: ${_installer}")
 endif ()
 
 file(SHA256 "${_installer}" _installer_hash)
-file(WRITE "${_package_dir}/SHA256SUMS.txt"
+file(WRITE "${_package_dir}/MaccyForWindows-windows-x64-sha256-${MACCY_VERSION}.txt"
         "${_installer_hash}  ${_package_base}.exe\n")
 
 message(STATUS "Installer: ${_installer}")
-message(STATUS "SHA-256: ${_package_dir}/SHA256SUMS.txt")
+message(STATUS "SHA-256: ${_package_dir}/MaccyForWindows-windows-x64-sha256-${MACCY_VERSION}.txt")

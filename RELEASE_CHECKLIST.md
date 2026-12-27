@@ -6,14 +6,13 @@
 
 - [ ] 工作树干净，未包含数据库、真实剪贴板内容、调试符号或本地 IDE 配置。
 - [ ] 仓库名称、应用名称、更新页面和所有安全报告链接一致。
-- [ ] `version.txt`、Git tag、CMake 项目版本和应用 About 版本一致。
+- [ ] 构建版本与 CMake 项目版本和应用 About 版本一致。发布构建以 Git 标签为准，手动仅构建时使用 `version.txt`。
 - [ ] 已阅读本次版本涉及的数据库、持久化和第三方许可证变化。
 - [ ] 已更新 README、SECURITY、PRIVACY 和 CHANGELOG/Release notes。
 - [ ] 已确认本次 Release 的已知限制和数据影响。
 
 ## 构建和测试
 
-- [ ] GitHub Actions 的 x64/x86 Debug 和 Release CI 检查通过。
 - [ ] Release 工作流的 Windows x64 Release 构建成功，没有把 Debug 目录当作发行包。
 - [ ] Release 工作流的 `ctest --output-on-failure` 完成，并记录测试数量和结果。
 - [ ] 在干净用户目录启动程序，验证托盘、打开窗口、退出和开机启动。
@@ -30,14 +29,13 @@
 - [ ] 安装包包含项目 `LICENSE`、README、安全说明和全部第三方说明。
 - [ ] 安装包只包含 Release 二进制和合法可再分发的运行库。
 - [ ] 检查可执行文件架构、文件版本、图标和安装目录。
-- [ ] 生成 `SHA256SUMS.txt`。
+- [ ] 生成 `MaccyForWindows-windows-x64-sha256-<版本号>.txt`，并核对其中记录的安装包文件名和哈希。
 - [ ] 如果提供签名，验证 Authenticode 签名和时间戳。
 
 ## GitHub Release
 
-- [ ] Release Please 已创建 `vX.Y.Z` Tag 和草稿 Release。
-- [ ] tag 使用 `vX.Y.Z`，并与构建配置中的版本完全一致。
+- [ ] 自动流程已创建或维护者已推送 `vYYYY.M.PATCH` 标签，月份不补零，当月补丁号从 0 起递增。
 - [ ] Release notes 写明新功能、修复、已知问题、兼容性和数据影响。
-- [ ] Release 工作流已上传 NSIS 安装包和 `SHA256SUMS.txt`，并在上传成功后发布 Release。
+- [ ] Release 工作流已验证附件清单并发布 Release。以 `v2026.12.0` 为例，附件应为 `MaccyForWindows-windows-x64-unsigned-2026.12.0.exe` 和 `MaccyForWindows-windows-x64-sha256-2026.12.0.txt`。
 - [ ] 从 Release 页面重新下载资产并再次核对校验和。
 - [ ] 发布后再验证 README 和应用内更新入口指向当前仓库。
