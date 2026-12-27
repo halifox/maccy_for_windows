@@ -213,6 +213,7 @@ jobs:
       - name: Upload and publish Release
         if: env.MACCY_RELEASE_TAG != ''
         env:
+          MACCY_RELEASE_COMMIT: ${{ needs.plan.outputs.commit }}
           GH_TOKEN: ${{ github.token }}
           MACCY_INSTALLER: ${{ steps.version.outputs.installer }}
           MACCY_CHECKSUM: ${{ steps.version.outputs.checksum }}
@@ -220,14 +221,14 @@ jobs:
           $tag = $env:MACCY_RELEASE_TAG
           $repo = $env:GITHUB_REPOSITORY
           $expected = @($env:MACCY_INSTALLER, $env:MACCY_CHECKSUM)
-          if ($env:MACCY_RELEASE_COMMIT) {
-            # Create the tag only after the packages have passed validation.
-            gh api --method POST "repos/$repo/git/refs" -f "ref=refs/tags/$tag" -f "sha=$env:MACCY_RELEASE_COMMIT" | Out-Null
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
           gh release view $tag --repo $repo --json isDraft | Out-Null
           if ($LASTEXITCODE -ne 0) {
-            gh release create $tag --repo $repo --verify-tag --draft --title $tag --generate-notes
+            $target = if ($env:MACCY_RELEASE_COMMIT) {
+              @('--target', $env:MACCY_RELEASE_COMMIT)
+            } else {
+              @('--verify-tag')
+            }
+            gh release create $tag --repo $repo @target --draft --title $tag --generate-notes
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 
